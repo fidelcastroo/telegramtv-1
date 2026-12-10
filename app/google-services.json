@@ -1,0 +1,195 @@
+{
+  "project_info": {
+    "project_number": "329721461389",
+    "project_id": "gen-lang-client-0256436496",
+    "storage_bucket": "gen-lang-client-0256436496.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:329721461389:android:57a132fed95767d92180c4",
+        "android_client_info": {
+          "package_name": "com.aistudio.clouddirect.xkvpzr"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "329721461389-2p1otusne0isca3qvmlln8l9n39mcq35.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.clouddirect.xkvpzr",
+            "certificate_hash": "3d81c21d424bbe4fe166a339c9c07fd1f6b6622d"
+          }
+        },
+        {
+          "client_id": "329721461389-3r9f5lfrjh1csh28gb39n5imgv5qtthu.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyALoPYnB640dgUHQLilINIYxnLtHT0HmvQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "329721461389-3r9f5lfrjh1csh28gb39n5imgv5qtthu.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:329721461389:android:24d09d504dfc9d7f2180c4",
+        "android_client_info": {
+          "package_name": "com.aistudio.sohbetnot.vnkpxr"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "329721461389-sss3dbrj5hqv2lksjiek92i1komtbk96.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.sohbetnot.vnkpxr",
+            "certificate_hash": "e8f01c99c97f9d69ded9747fb04c844e56e11f6d"
+          }
+        },
+        {
+          "client_id": "329721461389-3r9f5lfrjh1csh28gb39n5imgv5qtthu.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyALoPYnB640dgUHQLilINIYxnLtHT0HmvQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "329721461389-3r9f5lfrjh1csh28gb39n5imgv5qtthu.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:329721461389:android:bad380776fd653542180c4",
+        "android_client_info": {
+          "package_name": "com.chatnotes"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "329721461389-2ho30fu683t4b0tvgmm5svfaf02idle9.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.chatnotes",
+            "certificate_hash": "e8f01c99c97f9d69ded9747fb04c844e56e11f6d"
+          }
+        },
+        {
+          "client_id": "329721461389-3r9f5lfrjh1csh28gb39n5imgv5qtthu.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyALoPYnB640dgUHQLilINIYxnLtHT0HmvQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "329721461389-3r9f5lfrjh1csh28gb39n5imgv5qtthu.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:329721461389:android:bdc53e23d2cc9a462180c4",
+        "android_client_info": {
+          "package_name": "com.telegramplus"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "329721461389-df91acq3cn071d4e1gekmoho4b39p1nt.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.telegramplus",
+            "certificate_hash": "ba3a46d0af359ac96d297c1a34b47c2731edd2d4"
+          }
+        },
+        {
+          "client_id": "329721461389-3r9f5lfrjh1csh28gb39n5imgv5qtthu.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyALoPYnB640dgUHQLilINIYxnLtHT0HmvQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "329721461389-3r9f5lfrjh1csh28gb39n5imgv5qtthu.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:329721461389:android:d81fa7642677efcd2180c4",
+        "android_client_info": {
+          "package_name": "com.tivi"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "329721461389-0j1ej9vnd00njkbj8plhc93i8rniufjv.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.tivi",
+            "certificate_hash": "8d9efa38ce9dc92a5e36f384bbc0f6b199afda24"
+          }
+        },
+        {
+          "client_id": "329721461389-3r9f5lfrjh1csh28gb39n5imgv5qtthu.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyALoPYnB640dgUHQLilINIYxnLtHT0HmvQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "329721461389-3r9f5lfrjh1csh28gb39n5imgv5qtthu.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
