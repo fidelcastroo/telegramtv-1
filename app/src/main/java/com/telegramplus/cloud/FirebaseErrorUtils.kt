@@ -1,8 +1,6 @@
 package com.telegramplus.cloud
 
 import android.util.Log
-import com.google.firebase.FirebaseApp
-import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestoreException
 
 enum class OperationType {
@@ -29,14 +27,7 @@ object FirebaseErrorUtils {
         operationType: OperationType,
         path: String?
     ): String {
-        val uid = runCatching {
-            val app = FirebaseApp.getInstance()
-            if (FirebaseApp.getApps(app.applicationContext).isNotEmpty()) {
-                FirebaseAuth.getInstance().currentUser?.uid
-            } else {
-                null
-            }
-        }.getOrNull()
+        val uid = SafeFirebaseProvider.getCurrentUidOrNull()
         val info = FirestoreErrorInfo(
             error = error.message ?: "Bilinmeyen Firestore hatası",
             operationType = operationType,

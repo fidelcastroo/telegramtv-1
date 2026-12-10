@@ -1,8 +1,10 @@
 package com.telegramplus
 
 import android.app.Application
+import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import com.google.firebase.FirebaseApp
 import com.telegramplus.data.local.ConfigBackupManager
 import com.telegramplus.data.local.DriveDatabase
 import com.telegramplus.data.local.OfflineVaultManager
@@ -183,6 +185,11 @@ class TelegramTvApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        try {
+            FirebaseApp.initializeApp(this)
+        } catch (e: Exception) {
+            Log.w("TelegramTvApplication", "FirebaseApp.initializeApp skipped: ${e.message}")
+        }
         container = AppContainer(this)
         appScope.launch {
             runCatching { container.directShareRepository.syncFromCloudAndCheckExpiry() }

@@ -12,15 +12,27 @@ object SafeFirebaseProvider {
 
     fun isInitialized(context: Context): Boolean {
         return runCatching {
-            if (FirebaseApp.getApps(context.applicationContext).isNotEmpty()) {
+            val appCtx = context.applicationContext ?: context
+            if (FirebaseApp.getApps(appCtx).isNotEmpty()) {
                 true
             } else {
-                FirebaseApp.initializeApp(context.applicationContext) != null
+                FirebaseApp.initializeApp(appCtx) != null
             }
         }.getOrElse { err ->
             Log.w(TAG, "FirebaseApp unavailable (google-services.json may be missing): ${err.message}")
             false
         }
+    }
+
+    fun getCurrentUidOrNull(): String? {
+        return runCatching {
+            val app = FirebaseApp.getInstance()
+            if (FirebaseApp.getApps(app.applicationContext).isNotEmpty()) {
+                FirebaseAuth.getInstance().currentUser?.uid
+            } else {
+                null
+            }
+        }.getOrNull()
     }
 
     fun getAuth(context: Context): FirebaseAuth? {

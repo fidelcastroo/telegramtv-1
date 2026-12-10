@@ -10,9 +10,9 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
-import com.telegramplus.R
 import com.telegramplus.cloud.FirebaseErrorUtils
 import com.telegramplus.cloud.OperationType
+import com.telegramplus.cloud.SafeFirebaseProvider
 import com.telegramplus.data.local.TelegramVfsDao
 import com.telegramplus.data.local.TelegramVfsFileEntity
 import kotlinx.coroutines.Dispatchers
@@ -49,11 +49,9 @@ class DirectShareLocalStore(private val context: Context) {
 
     private val encryptedPrefs: SharedPreferences by lazy { createOrRecoverEncryptedPrefs() }
 
-    private val firestore: FirebaseFirestore by lazy {
-        FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
-    }
+    private fun firestoreOrNull(): FirebaseFirestore? = SafeFirebaseProvider.getFirestore(context)
 
-    private val auth: FirebaseAuth by lazy { FirebaseAuth.getInstance() }
+    private fun authOrNull(): FirebaseAuth? = SafeFirebaseProvider.getAuth(context)
 
     private val _state = MutableStateFlow(readSnapshot())
     val state: StateFlow<DirectSharePersistedState> = _state.asStateFlow()
@@ -153,7 +151,9 @@ class DirectShareLocalStore(private val context: Context) {
 
     suspend fun syncToCloudIfSignedIn(snapshot: DirectSharePersistedState = readSnapshot()): Result<Unit> =
         withContext(Dispatchers.IO) {
-            val uid = auth.currentUser?.uid ?: return@withContext Result.success(Unit)
+            val firebaseAuth = authOrNull() ?: return@withContext Result.success(Unit)
+            val db = firestoreOrNull() ?: return@withContext Result.success(Unit)
+            val uid = firebaseAuth.currentUser?.uid ?: return@withContext Result.success(Unit)
             val path = "users/$uid"
             try {
                 val activeJson = snapshot.activeLink
@@ -175,7 +175,7 @@ class DirectShareLocalStore(private val context: Context) {
                     "historyJson" to historyJson,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                firestore.document(path).set(payload).await()
+                db.document(path).set(payload).await()
                 Result.success(Unit)
             } catch (e: Exception) {
                 val msg = FirebaseErrorUtils.handleFirestoreError(e, OperationType.WRITE, path)
@@ -185,7 +185,9 @@ class DirectShareLocalStore(private val context: Context) {
 
     suspend fun saveCloudFileMetaToFirestore(meta: CloudFileDirectLinkMeta): Result<Unit> =
         withContext(Dispatchers.IO) {
-            val uid = auth.currentUser?.uid ?: return@withContext Result.success(Unit)
+            val firebaseAuth = authOrNull() ?: return@withContext Result.success(Unit)
+            val db = firestoreOrNull() ?: return@withContext Result.success(Unit)
+            val uid = firebaseAuth.currentUser?.uid ?: return@withContext Result.success(Unit)
             val cleanFileId = meta.fileId.trim().take(160)
             if (cleanFileId.isBlank()) return@withContext Result.success(Unit)
             val path = "users/$uid/files/$cleanFileId"
@@ -212,7 +214,7 @@ class DirectShareLocalStore(private val context: Context) {
                     "directExpiresAtMs" to meta.directExpiresAtMs.coerceAtLeast(0L),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                firestore.document(path).set(payload).await()
+                db.document(path).set(payload).await()
                 Result.success(Unit)
             } catch (e: Exception) {
                 val msg = FirebaseErrorUtils.handleFirestoreError(e, OperationType.WRITE, path)
@@ -222,12 +224,14 @@ class DirectShareLocalStore(private val context: Context) {
 
     suspend fun deleteCloudFileMetaFromFirestore(fileId: String): Result<Unit> =
         withContext(Dispatchers.IO) {
-            val uid = auth.currentUser?.uid ?: return@withContext Result.success(Unit)
+            val firebaseAuth = authOrNull() ?: return@withContext Result.success(Unit)
+            val db = firestoreOrNull() ?: return@withContext Result.success(Unit)
+            val uid = firebaseAuth.currentUser?.uid ?: return@withContext Result.success(Unit)
             val cleanFileId = fileId.trim()
             if (cleanFileId.isBlank()) return@withContext Result.success(Unit)
             val path = "users/$uid/files/$cleanFileId"
             try {
-                firestore.document(path).delete().await()
+                db.document(path).delete().await()
                 Result.success(Unit)
             } catch (e: Exception) {
                 val msg = FirebaseErrorUtils.handleFirestoreError(e, OperationType.DELETE, path)
@@ -237,12 +241,14 @@ class DirectShareLocalStore(private val context: Context) {
 
     suspend fun pullFromCloudIfSignedIn(vfsDao: TelegramVfsDao? = null): Result<DirectSharePersistedState?> =
         withContext(Dispatchers.IO) {
-            val uid = auth.currentUser?.uid ?: return@withContext Result.success(null)
+            val firebaseAuth = authOrNull() ?: return@withContext Result.success(null)
+            val db = firestoreOrNull() ?: return@withContext Result.success(null)
+            val uid = firebaseAuth.currentUser?.uid ?: return@withContext Result.success(null)
             val profilePath = "users/$uid"
             val filesCollectionPath = "users/$uid/files"
             try {
-                val doc = firestore.document(profilePath).get().await()
-                val filesSnap = runCatching { firestore.collection(filesCollectionPath).get().await() }.getOrNull()
+                val doc = db.document(profilePath).get().await()
+                val filesSnap = runCatching { db.collection(filesCollectionPath).get().await() }.getOrNull()
 
                 val local = readSnapshot()
                 val mergedFileLinks = LinkedHashMap<String, CloudFileDirectLinkMeta>(local.fileLinksByFileId)

@@ -1905,14 +1905,8 @@ class TelegramTvViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun quickSignInWithEmail(email: String) {
-        viewModelScope.launch {
-            val res = container.firebaseCloudSyncManager.quickSignInWithEmail(email)
-            res.onSuccess {
-                _events.emit(TelegramTvUiEvent.ShowMessage("Hızlı giriş başarılı (${it.email})"))
-            }
-        }
-    }
+    val isFirebaseAvailable: Boolean
+        get() = container.firebaseCloudSyncManager.isFirebaseReady()
 
     fun sendPasswordReset(email: String, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {

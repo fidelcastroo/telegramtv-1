@@ -32,8 +32,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -74,11 +72,11 @@ import com.telegramplus.ui.theme.TvBrandBlue
 @Composable
 fun AuthScreen(
     isBusy: Boolean,
+    isFirebaseAvailable: Boolean,
     authError: String?,
     onClearError: () -> Unit,
     onSignInWithEmail: (email: String, password: String) -> Unit,
     onRegisterWithEmail: (email: String, password: String) -> Unit,
-    onQuickSignInWithEmail: (email: String) -> Unit,
     onForgotPassword: (email: String, onSent: () -> Unit) -> Unit,
     onContinueWithGoogle: () -> Unit
 ) {
@@ -91,14 +89,18 @@ fun AuthScreen(
     var emailFocused by remember { mutableStateOf(false) }
     var passwordFocused by remember { mutableStateOf(false) }
 
+    val authControlsEnabled = isFirebaseAvailable && !isBusy
+
     val submitForm = {
-        focusManager.clearFocus()
-        onClearError()
-        resetSentNotice = null
-        if (selectedTab == 0) {
-            onSignInWithEmail(email, password)
-        } else {
-            onRegisterWithEmail(email, password)
+        if (authControlsEnabled) {
+            focusManager.clearFocus()
+            onClearError()
+            resetSentNotice = null
+            if (selectedTab == 0) {
+                onSignInWithEmail(email, password)
+            } else {
+                onRegisterWithEmail(email, password)
+            }
         }
     }
 
@@ -229,6 +231,26 @@ fun AuthScreen(
 
                 Spacer(Modifier.height(22.dp))
 
+                AnimatedVisibility(visible = !isFirebaseAvailable) {
+                    Surface(
+                        color = Color(0x28F59E0B),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, Color(0x66F59E0B)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 18.dp)
+                            .testTag("auth_firebase_warning_banner")
+                    ) {
+                        Text(
+                            text = "Firebase yapılandırması (google-services.json) bu derlemede bulunamadı veya başlatılamadı. Bulut girişi yapabilmek için google-services.json dosyasını ekleyip uygulamayı yeniden derleyin.",
+                            color = Color(0xFFFCD34D),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                        )
+                    }
+                }
+
                 // E-posta Input
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -329,7 +351,7 @@ fun AuthScreen(
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 40.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = !isBusy) {
+                                .clickable(enabled = authControlsEnabled) {
                                     onClearError()
                                     resetSentNotice = null
                                     onForgotPassword(email) {
@@ -342,7 +364,7 @@ fun AuthScreen(
                         ) {
                             Text(
                                 text = "Şifremi unuttum",
-                                color = TvBrandBlue,
+                                color = if (authControlsEnabled) TvBrandBlue else TvBrandBlue.copy(alpha = 0.4f),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -396,19 +418,19 @@ fun AuthScreen(
                 // Primary Blue Pill Button
                 Button(
                     onClick = submitForm,
-                    enabled = !isBusy,
+                    enabled = authControlsEnabled,
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = TvBrandBlue,
                         contentColor = Color(0xFF050A14),
-                        disabledContainerColor = TvBrandBlue.copy(alpha = 0.6f),
-                        disabledContentColor = Color(0xFF050A14)
+                        disabledContainerColor = TvBrandBlue.copy(alpha = 0.35f),
+                        disabledContentColor = Color(0xFF050A14).copy(alpha = 0.6f)
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
                         .shadow(
-                            elevation = 18.dp,
+                            elevation = if (authControlsEnabled) 18.dp else 0.dp,
                             shape = RoundedCornerShape(999.dp),
                             ambientColor = TvBrandBlue.copy(alpha = 0.45f),
                             spotColor = TvBrandBlue.copy(alpha = 0.55f)
@@ -428,37 +450,6 @@ fun AuthScreen(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                }
-
-                Spacer(Modifier.height(12.dp))
-
-                // One-tap Quick Email Sign-In Button
-                OutlinedButton(
-                    onClick = {
-                        focusManager.clearFocus()
-                        onClearError()
-                        resetSentNotice = null
-                        onQuickSignInWithEmail(email)
-                    },
-                    enabled = !isBusy,
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, TvBrandBlue.copy(alpha = 0.65f)),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = Color(0xFF0B1422),
-                        contentColor = TvBrandBlue,
-                        disabledContainerColor = Color(0xFF0B1422).copy(alpha = 0.6f),
-                        disabledContentColor = TvBrandBlue.copy(alpha = 0.5f)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("auth_quick_email_button")
-                ) {
-                    Text(
-                        text = "E-posta ile Hızlı Giriş",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
                 }
 
                 Spacer(Modifier.height(20.dp))
@@ -494,13 +485,13 @@ fun AuthScreen(
                         resetSentNotice = null
                         onContinueWithGoogle()
                     },
-                    enabled = !isBusy,
+                    enabled = authControlsEnabled,
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color.White,
                         contentColor = Color(0xFF0F172A),
-                        disabledContainerColor = Color.White.copy(alpha = 0.7f),
-                        disabledContentColor = Color(0xFF0F172A)
+                        disabledContainerColor = Color.White.copy(alpha = 0.35f),
+                        disabledContentColor = Color(0xFF0F172A).copy(alpha = 0.55f)
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -517,22 +508,12 @@ fun AuthScreen(
                             text = "Google ile Giriş Yap",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF0F172A)
+                            color = if (authControlsEnabled) Color(0xFF0F172A) else Color(0xFF0F172A).copy(alpha = 0.55f)
                         )
                     }
                 }
 
                 Spacer(Modifier.weight(1f, fill = true))
-                Spacer(Modifier.height(24.dp))
-
-                Text(
-                    text = "E-posta ile hızlı giriş yaptığında yalnızca e-posta adresinle doğrudan Ayarlar > Hesap oturumun açılır.",
-                    color = Color(0xFF6B7B90),
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 17.sp,
-                    modifier = Modifier.padding(horizontal = 10.dp)
-                )
             }
         }
     }

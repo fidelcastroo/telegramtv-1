@@ -209,11 +209,11 @@ class MainActivity : ComponentActivity() {
                     googleUser == null -> {
                         AuthScreen(
                             isBusy = cloudSyncStatus.isAuthBusy,
+                            isFirebaseAvailable = viewModel.isFirebaseAvailable,
                             authError = cloudSyncStatus.error,
                             onClearError = viewModel::clearAuthError,
                             onSignInWithEmail = viewModel::signInWithEmail,
                             onRegisterWithEmail = viewModel::registerWithEmail,
-                            onQuickSignInWithEmail = viewModel::quickSignInWithEmail,
                             onForgotPassword = viewModel::sendPasswordReset,
                             onContinueWithGoogle = { viewModel.signInWithGoogle(this@MainActivity) }
                         )

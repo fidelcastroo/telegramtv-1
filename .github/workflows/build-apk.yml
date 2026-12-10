@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - 'apk/**'
   workflow_dispatch:
 
 permissions:
@@ -16,6 +18,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -26,42 +30,47 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare Gradle wrapper and debug keystore
+      - name: Prepare Gradle wrapper and verify debug keystore
         run: |
           chmod +x gradlew
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v -keystore debug.keystore \
-                -storepass android -alias androiddebugkey -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
-          fi
+          test -f app/debug.keystore
+
+      - name: Print Debug SHA-1
+        run: keytool -list -v -keystore app/debug.keystore -alias androiddebugkey -storepass android | grep SHA1
 
       - name: Clean old APK artifacts
-        run: rm -f apk/*.apk app/build/outputs/apk/debug/*.apk
+        run: rm -rf apk/*.apk app/build/outputs/apk/debug/*.apk
 
       - name: Build clean Debug APK
         run: ./gradlew clean assembleDebug
 
-      - name: Export v4.0.3 Debug APK
+      - name: Export v4.0.4 Debug APK
         run: |
           mkdir -p apk
-          cp -f app/build/outputs/apk/debug/app-debug.apk apk/TelegramTV+-v4.0.3-debug.apk
+          cp -f app/build/outputs/apk/debug/app-debug.apk apk/TelegramTV+-v4.0.4-debug.apk
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TelegramTV+-v4.0.3-debug
-          path: apk/TelegramTV+-v4.0.3-debug.apk
+          name: TelegramTV+-v4.0.4-debug
+          path: apk/TelegramTV+-v4.0.4-debug.apk
           if-no-files-found: error
 
-      - name: Upload APK to GitHub Release v4.0.3
+      - name: Commit and push v4.0.4 APK to repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A apk/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(apk): publish TelegramTV+-v4.0.4-debug.apk [skip ci]"
+            git push origin HEAD:main
+          fi
+
+      - name: Upload APK to GitHub Release v4.0.4
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.0.3
-          name: Telegram TV+ v4.0.3
-          files: apk/TelegramTV+-v4.0.3-debug.apk
+          tag_name: v4.0.4
+          name: Telegram TV+ v4.0.4
+          files: apk/TelegramTV+-v4.0.4-debug.apk
           generate_release_notes: true
+
