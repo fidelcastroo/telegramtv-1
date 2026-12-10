@@ -41,7 +41,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
@@ -49,7 +48,6 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -145,8 +143,7 @@ fun CoursesScreen(
     onMoveLesson: (courseId: String, lessonId: String, moveUp: Boolean) -> Unit,
     onDeleteLesson: (courseId: String, lessonId: String) -> Unit,
     onDeleteCourse: (courseId: String) -> Unit,
-    onPlayLessonVideo: (CourseEntity, CourseLessonEntity) -> Unit,
-    onPlayLessonAudio: (courseId: String, lessonId: String) -> Unit,
+    onPlayLesson: (CourseEntity, CourseLessonEntity) -> Unit,
     onExpandAudioPlayer: () -> Unit = {},
     onDownloadTelegramFile: (String) -> Unit = {},
     onDownloadTelegramBatch: (List<String>) -> Unit = {},
@@ -243,8 +240,7 @@ fun CoursesScreen(
                     onDeleteCourse(selectedCourse.id)
                     selectedCourseId = null
                 },
-                onPlayVideo = { lesson -> onPlayLessonVideo(selectedCourse, lesson) },
-                onPlayAudio = { lesson -> onPlayLessonAudio(selectedCourse.id, lesson.id) },
+                onPlayLesson = { lesson -> onPlayLesson(selectedCourse, lesson) },
                 onExpandAudioPlayer = onExpandAudioPlayer,
                 onDownloadTelegramFile = onDownloadTelegramFile,
                 onDownloadTelegramBatch = onDownloadTelegramBatch,
@@ -480,36 +476,21 @@ fun CoursesScreen(
                                                 fontSize = 12.sp
                                             )
                                             if (resumeTarget != null) {
-                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                    IconButton(
-                                                        onClick = { onPlayLessonAudio(course.id, resumeTarget.id) },
-                                                        modifier = Modifier
-                                                            .size(38.dp)
-                                                            .clip(CircleShape)
-                                                            .background(scheme.surfaceContainer)
-                                                            .border(1.dp, scheme.outline, CircleShape)
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Rounded.Headphones,
-                                                            contentDescription = "Ses Modu",
-                                                            tint = scheme.onSurface,
-                                                            modifier = Modifier.size(18.dp)
-                                                        )
-                                                    }
-                                                    Button(
-                                                        onClick = { onPlayLessonVideo(course, resumeTarget) },
-                                                        shape = RoundedCornerShape(50),
-                                                        colors = ButtonDefaults.buttonColors(
-                                                            containerColor = scheme.onSurface,
-                                                            contentColor = scheme.surface
-                                                        ),
-                                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                                        modifier = Modifier.height(38.dp)
-                                                    ) {
-                                                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                        Spacer(Modifier.width(4.dp))
-                                                        Text("Devam Et", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                                    }
+                                                Button(
+                                                    onClick = { onPlayLesson(course, resumeTarget) },
+                                                    shape = RoundedCornerShape(50),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = scheme.onSurface,
+                                                        contentColor = scheme.surface
+                                                    ),
+                                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                                    modifier = Modifier
+                                                        .height(38.dp)
+                                                        .testTag("course_card_resume_${course.id}")
+                                                ) {
+                                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Devam Et", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                                 }
                                             }
                                         }
@@ -636,8 +617,7 @@ private fun CourseDetailView(
     onMoveLesson: (String, Boolean) -> Unit,
     onDeleteLesson: (String) -> Unit,
     onDeleteCourse: () -> Unit,
-    onPlayVideo: (CourseLessonEntity) -> Unit,
-    onPlayAudio: (CourseLessonEntity) -> Unit,
+    onPlayLesson: (CourseLessonEntity) -> Unit,
     onExpandAudioPlayer: () -> Unit,
     onDownloadTelegramFile: (String) -> Unit,
     onDownloadTelegramBatch: (List<String>) -> Unit,
@@ -858,7 +838,7 @@ private fun CourseDetailView(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Button(
-                                onClick = { onPlayVideo(resumeLesson) },
+                                onClick = { onPlayLesson(resumeLesson) },
                                 shape = RoundedCornerShape(50),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (darkHeader) Color.White else scheme.onBackground,
@@ -868,6 +848,7 @@ private fun CourseDetailView(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(50.dp)
+                                    .testTag("course_detail_resume_button")
                             ) {
                                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -877,22 +858,6 @@ private fun CourseDetailView(
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            IconButton(
-                                onClick = { onPlayAudio(resumeLesson) },
-                                modifier = Modifier
-                                    .size(50.dp)
-                                    .clip(CircleShape)
-                                    .background(if (darkHeader) Color(0x28FFFFFF) else scheme.surfaceContainer)
-                                    .border(1.dp, if (darkHeader) Color(0x2EFFFFFF) else scheme.outline, CircleShape)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Headphones,
-                                    contentDescription = "Arka Plan Ses Modu",
-                                    tint = if (darkHeader) Color.White else scheme.onSurface,
-                                    modifier = Modifier.size(22.dp)
                                 )
                             }
 
@@ -1044,7 +1009,7 @@ private fun CourseDetailView(
                     .padding(horizontal = 20.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .clickable {
-                        if (isSelectedAudio && !isAudioEnded) onExpandAudioPlayer() else onPlayVideo(lesson)
+                        if (isSelectedAudio && !isAudioEnded) onExpandAudioPlayer() else onPlayLesson(lesson)
                     }
                     .testTag("course_lesson_card_${lesson.id}")
             ) {
@@ -1223,19 +1188,11 @@ private fun CourseDetailView(
                             containerColor = scheme.surfaceContainer
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Video Olarak Oynat", color = scheme.onSurface) },
-                                leadingIcon = { Icon(Icons.Rounded.Videocam, contentDescription = null, tint = TvBrandBlue) },
+                                text = { Text("Oynat", color = scheme.onSurface) },
+                                leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = TvBrandBlue) },
                                 onClick = {
                                     lessonMenuExpanded = false
-                                    onPlayVideo(lesson)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Ses (Arka Plan)", color = scheme.onSurface) },
-                                leadingIcon = { Icon(Icons.Rounded.Headphones, contentDescription = null, tint = DownloadViolet) },
-                                onClick = {
-                                    lessonMenuExpanded = false
-                                    onPlayAudio(lesson)
+                                    onPlayLesson(lesson)
                                 }
                             )
                             if (index > 0) {

@@ -101,7 +101,7 @@ fun SetupGuideSheet(
                 "1" to ("Telegram API Anahtarı Alın" to
                     "my.telegram.org adresine telefon numaranızla giriş yapın ve \"API development tools\" bölümünden App api_id ile App api_hash değerlerinizi oluşturun."),
                 "2" to ("Telegram TV Ayarlarına Girin" to
-                    "Ayarlar sekmesindeki Telegram Bağlantısı kartından API ID, API Hash ve telefon numaranızı girip \"Doğrulama Kodu Gönder\" butonuna basın."),
+                    "Ayarlar > Gelişmiş Ayarlar içindeki Telegram Bağlantısı kartından API ID, API Hash ve telefon numaranızı girip \"Telegram İle Giriş Yap\" butonuna basın."),
                 "3" to ("TG TV+ Arşivinizi Eşitleyin" to
                     "Giriş tamamlandığında gizli \"TG TV+\" kanalınız otomatik bulunur veya oluşturulur. \"İndeksi Eşitle\" ile kanalınızdaki tüm film, kurs ve dosyalar anında listelenir."),
                 "4" to ("Büyük Dosya Parçalama ve Akış" to

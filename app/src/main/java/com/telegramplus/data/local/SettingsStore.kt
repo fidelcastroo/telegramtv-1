@@ -94,9 +94,7 @@ class SettingsStore(private val context: Context) {
 
     val settingsFlow: Flow<AppSettings> = context.telegramTvPrefsDataStore.data.map { prefs ->
         AppSettings(
-            themeMode = prefs[Keys.THEME_MODE]?.let { name ->
-                runCatching { AppThemeMode.valueOf(name) }.getOrNull()
-            } ?: AppThemeMode.AMOLED,
+            themeMode = AppThemeMode.AMOLED,
             isGridView = prefs[Keys.IS_GRID_VIEW] ?: true,
             sortOrder = prefs[Keys.SORT_ORDER]?.let { name ->
                 runCatching { MediaSortOrder.valueOf(name) }.getOrNull()
@@ -142,7 +140,7 @@ class SettingsStore(private val context: Context) {
 
     suspend fun restoreFromBackup(restored: AppSettings) {
         context.telegramTvPrefsDataStore.edit {
-            it[Keys.THEME_MODE] = restored.themeMode.name
+            it[Keys.THEME_MODE] = AppThemeMode.AMOLED.name
             it[Keys.IS_GRID_VIEW] = restored.isGridView
             it[Keys.SORT_ORDER] = restored.sortOrder.name
             it[Keys.HTTP1_TURBO_MODE] = restored.http1TurboMode
@@ -225,7 +223,7 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setThemeMode(mode: AppThemeMode) {
-        context.telegramTvPrefsDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+        context.telegramTvPrefsDataStore.edit { it[Keys.THEME_MODE] = AppThemeMode.AMOLED.name }
         notifyChanged()
     }
 

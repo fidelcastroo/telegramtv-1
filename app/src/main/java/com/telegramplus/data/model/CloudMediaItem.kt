@@ -1,6 +1,7 @@
 package com.telegramplus.data.model
 
 import androidx.compose.runtime.Immutable
+import com.telegramplus.util.MediaTypeDetector
 
 @Immutable
 data class CloudMediaItem(
@@ -21,33 +22,13 @@ data class CloudMediaItem(
         get() = mimeType == FOLDER_MIME
 
     val isVideo: Boolean
-        get() = mimeType?.startsWith("video/", ignoreCase = true) == true ||
-            name.endsWith(".mp4", ignoreCase = true) ||
-            name.endsWith(".mkv", ignoreCase = true) ||
-            name.endsWith(".mov", ignoreCase = true) ||
-            name.endsWith(".webm", ignoreCase = true) ||
-            name.endsWith(".avi", ignoreCase = true) ||
-            name.endsWith(".m4v", ignoreCase = true) ||
-            name.endsWith(".ts", ignoreCase = true) ||
-            name.endsWith(".m2ts", ignoreCase = true)
+        get() = MediaTypeDetector.isVideo(fileName = name, mimeType = mimeType)
 
     val isAudio: Boolean
-        get() = mimeType?.startsWith("audio/", ignoreCase = true) == true ||
-            name.endsWith(".mp3", ignoreCase = true) ||
-            name.endsWith(".m4a", ignoreCase = true) ||
-            name.endsWith(".flac", ignoreCase = true) ||
-            name.endsWith(".wav", ignoreCase = true) ||
-            name.endsWith(".ogg", ignoreCase = true) ||
-            name.endsWith(".aac", ignoreCase = true) ||
-            name.endsWith(".opus", ignoreCase = true)
+        get() = MediaTypeDetector.isAudio(fileName = name, mimeType = mimeType)
 
     val isImage: Boolean
-        get() = mimeType?.startsWith("image/", ignoreCase = true) == true ||
-            name.endsWith(".jpg", ignoreCase = true) ||
-            name.endsWith(".jpeg", ignoreCase = true) ||
-            name.endsWith(".png", ignoreCase = true) ||
-            name.endsWith(".webp", ignoreCase = true) ||
-            name.endsWith(".heic", ignoreCase = true)
+        get() = MediaTypeDetector.isImage(fileName = name, mimeType = mimeType)
 
     val isApk: Boolean
         get() = mimeType == "application/vnd.android.package-archive" ||

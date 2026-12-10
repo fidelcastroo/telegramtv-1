@@ -354,6 +354,38 @@ object Media3PlayerFactory {
             lowerName.endsWith(".mpd") || lowerUrl.endsWith(".mpd") ||
                 rawMimeType.equals(MimeTypes.APPLICATION_MPD, ignoreCase = true) ->
                 MimeTypes.APPLICATION_MPD
+            rawMimeType.equals(MimeTypes.AUDIO_WEBM, ignoreCase = true) ->
+                MimeTypes.AUDIO_WEBM
+            lowerName.endsWith(".mp3") || lowerUrl.endsWith(".mp3") ||
+                rawMimeType.equals(MimeTypes.AUDIO_MPEG, ignoreCase = true) ->
+                MimeTypes.AUDIO_MPEG
+            lowerName.endsWith(".m4a") || lowerUrl.endsWith(".m4a") ||
+                lowerName.endsWith(".alac") || lowerUrl.endsWith(".alac") ||
+                rawMimeType.equals(MimeTypes.AUDIO_MP4, ignoreCase = true) ||
+                rawMimeType.equals("audio/m4a", ignoreCase = true) ->
+                MimeTypes.AUDIO_MP4
+            lowerName.endsWith(".aac") || lowerUrl.endsWith(".aac") ||
+                rawMimeType.equals(MimeTypes.AUDIO_AAC, ignoreCase = true) ->
+                MimeTypes.AUDIO_AAC
+            lowerName.endsWith(".flac") || lowerUrl.endsWith(".flac") ||
+                rawMimeType.equals(MimeTypes.AUDIO_FLAC, ignoreCase = true) ->
+                MimeTypes.AUDIO_FLAC
+            lowerName.endsWith(".opus") || lowerUrl.endsWith(".opus") ||
+                rawMimeType.equals(MimeTypes.AUDIO_OPUS, ignoreCase = true) ->
+                MimeTypes.AUDIO_OPUS
+            lowerName.endsWith(".ogg") || lowerUrl.endsWith(".ogg") ||
+                lowerName.endsWith(".oga") || lowerUrl.endsWith(".oga") ||
+                rawMimeType.equals(MimeTypes.AUDIO_OGG, ignoreCase = true) ->
+                MimeTypes.AUDIO_OGG
+            lowerName.endsWith(".wav") || lowerUrl.endsWith(".wav") ||
+                rawMimeType.equals(MimeTypes.AUDIO_WAV, ignoreCase = true) ->
+                MimeTypes.AUDIO_WAV
+            lowerName.endsWith(".amr") || lowerUrl.endsWith(".amr") ||
+                rawMimeType.equals(MimeTypes.AUDIO_AMR, ignoreCase = true) ->
+                MimeTypes.AUDIO_AMR
+            lowerName.endsWith(".mka") || lowerUrl.endsWith(".mka") ||
+                rawMimeType.equals(MimeTypes.AUDIO_MATROSKA, ignoreCase = true) ->
+                MimeTypes.AUDIO_MATROSKA
             lowerName.endsWith(".mkv") || lowerUrl.endsWith(".mkv") ||
                 rawMimeType.equals(MimeTypes.VIDEO_MATROSKA, ignoreCase = true) ->
                 MimeTypes.VIDEO_MATROSKA

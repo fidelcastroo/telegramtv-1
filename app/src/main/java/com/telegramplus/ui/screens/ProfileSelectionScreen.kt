@@ -74,9 +74,7 @@ fun ProfileSelectionScreen(
     onSelectProfile: (ProfileEntity) -> Unit,
     onVerifyPinAndSelect: (ProfileEntity, String) -> Boolean,
     onCreateOrUpdateProfile: (existingId: String?, name: String, avatarColorIndex: Int, faceStyleIndex: Int, pin: String?, isChild: Boolean, clearPin: Boolean) -> Unit,
-    onDeleteProfile: (String) -> Unit,
-    googleUserDisplayName: String?,
-    onOpenGoogleSignIn: () -> Unit = {}
+    onDeleteProfile: (String) -> Unit
 ) {
     var isManageMode by remember { mutableStateOf(false) }
     var pinDialogProfile by remember { mutableStateOf<ProfileEntity?>(null) }
@@ -107,7 +105,7 @@ fun ProfileSelectionScreen(
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Top bar: Logo left, Manage pill right + Google account chip
+                // Top bar: Logo left, Manage pill right
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -115,59 +113,22 @@ fun ProfileSelectionScreen(
                 ) {
                     TelegramTvLogo(fontSize = 22.sp)
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        color = if (isManageMode) TvBrandBlue else Color(0xFF121A24),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, Color(0xFF243244)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { isManageMode = !isManageMode }
+                            .testTag("profile_manage_toggle_button")
                     ) {
-                        if (!googleUserDisplayName.isNullOrBlank()) {
-                            Surface(
-                                color = Color(0x222997FF),
-                                shape = RoundedCornerShape(999.dp),
-                                border = BorderStroke(1.dp, TvBrandBlue),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .testTag("profile_google_auth_chip")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Person,
-                                        contentDescription = null,
-                                        tint = TvBrandBlue,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = googleUserDisplayName,
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-
-                        Surface(
-                            color = if (isManageMode) TvBrandBlue else Color(0xFF121A24),
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, Color(0xFF243244)),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable { isManageMode = !isManageMode }
-                                .testTag("profile_manage_toggle_button")
-                        ) {
-                            Text(
-                                text = if (isManageMode) "Tamamlandı" else "Profilleri yönet",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                            )
-                        }
+                        Text(
+                            text = if (isManageMode) "Tamamlandı" else "Profilleri yönet",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
                     }
                 }
 

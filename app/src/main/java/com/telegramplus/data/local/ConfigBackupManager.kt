@@ -91,7 +91,7 @@ object ConfigBackupSerializer {
 
     fun toAppSettings(dto: SettingsBackupDto): AppSettings {
         return AppSettings(
-            themeMode = runCatching { AppThemeMode.valueOf(dto.themeMode) }.getOrDefault(AppThemeMode.AMOLED),
+            themeMode = AppThemeMode.AMOLED,
             isGridView = dto.isGridView,
             sortOrder = runCatching { MediaSortOrder.valueOf(dto.sortOrder) }.getOrDefault(MediaSortOrder.MODIFIED_DESC),
             http1TurboMode = dto.http1TurboMode,
@@ -173,7 +173,7 @@ class ConfigBackupManager(
 
         val restored = ConfigBackupSerializer.toAppSettings(payload.settings)
         val merged = currentSettings.copy(
-            themeMode = restored.themeMode,
+            themeMode = AppThemeMode.AMOLED,
             isGridView = restored.isGridView,
             sortOrder = restored.sortOrder,
             http1TurboMode = restored.http1TurboMode,

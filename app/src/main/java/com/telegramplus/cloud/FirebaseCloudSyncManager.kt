@@ -463,6 +463,12 @@ class FirebaseCloudSyncManager(
         firebaseAuth?.addAuthStateListener(authListener)
     }
 
+    private fun resolveDefaultWebClientId(): String {
+        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        if (resId == 0) return ""
+        return runCatching { context.getString(resId) }.getOrDefault("")
+    }
+
     fun clearAuthError() {
         _syncStatus.update { it.copy(error = null) }
     }
@@ -472,7 +478,7 @@ class FirebaseCloudSyncManager(
         if (silentAttempted || firebaseAuth.currentUser != null || isAuthInProgress.get()) return
         silentAttempted = true
         runCatching {
-            val webClientId = context.getString(R.string.default_web_client_id)
+            val webClientId = resolveDefaultWebClientId()
             if (webClientId.isBlank()) return
             val option = GetGoogleIdOption.Builder()
                 .setFilterByAuthorizedAccounts(true)
@@ -600,7 +606,7 @@ class FirebaseCloudSyncManager(
         }
         _syncStatus.update { it.copy(isAuthBusy = true, error = null) }
         try {
-            val webClientId = runCatching { context.getString(R.string.default_web_client_id) }.getOrDefault("")
+            val webClientId = resolveDefaultWebClientId()
             if (webClientId.isBlank()) {
                 throw IllegalStateException("Google Giriş Yapılandırma Kimliği (default_web_client_id) bulunamadı.")
             }
@@ -1244,7 +1250,7 @@ class FirebaseCloudSyncManager(
                             activeProfileId = remotePrefs.activeProfileId.ifBlank { cur.activeProfileId },
                             catalogRowOrderCsv = remotePrefs.catalogRowOrderCsv.ifBlank { cur.catalogRowOrderCsv },
                             preferredVideoQualityId = remotePrefs.preferredVideoQualityId.ifBlank { cur.preferredVideoQualityId },
-                            themeMode = runCatching { AppThemeMode.valueOf(remotePrefs.themeMode) }.getOrDefault(cur.themeMode),
+                            themeMode = AppThemeMode.AMOLED,
                             subtitleFontSizeScale = remotePrefs.subtitleFontSizeScale.coerceIn(0.75f, 1.75f),
                             audioEnhancementMode = AudioEnhancementMode.DOLBY_ATMOS
                         )

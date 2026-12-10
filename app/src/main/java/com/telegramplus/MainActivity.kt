@@ -1,6 +1,5 @@
 package com.telegramplus
 
-import android.Manifest
 import android.app.Activity
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
@@ -199,7 +198,7 @@ class MainActivity : ComponentActivity() {
 
             var showSplash by remember { mutableStateOf(true) }
 
-            TelegramTvTheme(themeMode = settings.themeMode) {
+            TelegramTvTheme {
                 when {
                     showSplash -> {
                         TelegramTvSplashScreen(
@@ -226,9 +225,7 @@ class MainActivity : ComponentActivity() {
                                 onCreateOrUpdateProfile = { existingId, name, colorIdx, faceIdx, pin, isChild, clearPin ->
                                     viewModel.saveProfile(existingId, name, colorIdx, faceIdx, pin, isChild, clearPin)
                                 },
-                                onDeleteProfile = { profId -> viewModel.deleteProfile(profId) },
-                                googleUserDisplayName = googleUser?.displayName?.takeIf { it.isNotBlank() } ?: googleUser?.email,
-                                onOpenGoogleSignIn = {}
+                                onDeleteProfile = { profId -> viewModel.deleteProfile(profId) }
                             )
                         }
                     }
@@ -538,17 +535,6 @@ private fun TelegramTvRootApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var hasNotifPermission by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                    PackageManager.PERMISSION_GRANTED
-            } else {
-                true
-            }
-        )
-    }
-
     val multiFilePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -572,12 +558,6 @@ private fun TelegramTvRootApp(
             val folderPath = explorer.currentFolderPath
             directShareViewModel.uploadLocalFileToFolder(uri, folderPath)
         }
-    }
-
-    val notificationPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasNotifPermission = granted
     }
 
     val exportConfigJsonLauncher = rememberLauncherForActivityResult(
@@ -865,11 +845,8 @@ private fun TelegramTvRootApp(
                                     onMoveLesson = mediaViewModel::moveLesson,
                                     onDeleteLesson = mediaViewModel::deleteLesson,
                                     onDeleteCourse = mediaViewModel::deleteCourse,
-                                    onPlayLessonVideo = { course, lesson ->
-                                        mediaViewModel.playCourseLessonAsVideo(course, lesson)
-                                    },
-                                    onPlayLessonAudio = { courseId, lessonId ->
-                                        mediaViewModel.playCourseLessonAsAudio(courseId, lessonId)
+                                    onPlayLesson = { course, lesson ->
+                                        mediaViewModel.playCourseLesson(course, lesson)
                                     },
                                     onExpandAudioPlayer = mediaViewModel::openAudioFullPlayer,
                                     onDownloadTelegramFile = viewModel::downloadTelegramFileIdToVault,
@@ -883,7 +860,6 @@ private fun TelegramTvRootApp(
                                     settings = settings,
                                     telemetry = telemetry,
                                     techLogs = techLogs,
-                                    hasNotificationPermission = hasNotifPermission,
                                     telegramSession = telegramSession,
                                     telegramTotalStoredBytes = telegramTotalStoredBytes,
                                     isTelegramBusy = isTelegramBusy,
@@ -899,12 +875,6 @@ private fun TelegramTvRootApp(
                                     onMakeDirectShareRepoPrivateNow = directShareViewModel::makePrivateNow,
                                     onDismissDirectShareBanner = directShareViewModel::clearBannerMessages,
                                     onOpenSetupGuide = { showSetupGuide = true },
-                                    onRequestNotificationPermission = {
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                        }
-                                    },
-                                    onSelectThemeMode = viewModel::setThemeMode,
                                     onSendTelegramCode = viewModel::sendTelegramCode,
                                     onVerifyTelegramCode = viewModel::verifyTelegramCode,
                                     onVerifyTelegramPassword = viewModel::verifyTelegramPassword,
@@ -1150,6 +1120,9 @@ private fun TelegramTvRootApp(
                 onOpenCastDialog = {
                     castDialogTarget = activeVideo.name to videoCustomUrl
                 },
+                onAutoSwitchToAudio = { posMs ->
+                    viewModel.handOffActiveVideoToAudio(activeVideo, videoCustomUrl, posMs)
+                },
                 onDownload = { viewModel.requestDownloadMedia(activeVideo) },
                 onClose = viewModel::closeVideoPlayer
             )
@@ -1213,11 +1186,11 @@ private fun TelegramTvRootApp(
             CourseVideoPlayerOverlay(
                 session = cSession,
                 isInPipMode = isInPipMode,
-                onSwitchToBackgroundAudio = { lessonId, posMs, speed ->
-                    mediaViewModel.switchCourseVideoToBackgroundAudio(lessonId, posMs, speed)
+                onAutoDetectedAudioOnly = { lessonId, posMs, speed ->
+                    mediaViewModel.handOffAudioOnlyCourseLesson(lessonId, posMs, speed)
                 },
                 onSelectLesson = { nextLesson ->
-                    mediaViewModel.playCourseLessonAsVideo(cSession.course, nextLesson)
+                    mediaViewModel.playCourseLesson(cSession.course, nextLesson)
                 },
                 onSaveProgress = mediaViewModel::saveCourseLessonProgress,
                 onRecordStudySecond = mediaViewModel::recordCourseStudySecond,
@@ -1253,7 +1226,6 @@ private fun TelegramTvRootApp(
                 onSeekTo = mediaViewModel::seekAudioTo,
                 onSeekBy = mediaViewModel::seekAudioBy,
                 onSetSpeed = mediaViewModel::setAudioSpeed,
-                onSwitchToVideo = mediaViewModel::switchBackgroundAudioToVideo,
                 onStopAndClose = mediaViewModel::stopBackgroundAudio
             )
         }

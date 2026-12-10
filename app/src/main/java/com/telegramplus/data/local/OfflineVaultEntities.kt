@@ -8,6 +8,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import com.telegramplus.util.MediaTypeDetector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -34,34 +35,13 @@ data class OfflineVaultEntity(
     val downloadedAt: Long = System.currentTimeMillis()
 ) {
     val isVideo: Boolean
-        get() = mimeType.startsWith("video/", ignoreCase = true) ||
-            fileName.endsWith(".mp4", true) ||
-            fileName.endsWith(".mkv", true) ||
-            fileName.endsWith(".m4v", true) ||
-            fileName.endsWith(".ts", true) ||
-            fileName.endsWith(".m2ts", true) ||
-            fileName.endsWith(".mov", true) ||
-            fileName.endsWith(".webm", true) ||
-            fileName.endsWith(".avi", true)
+        get() = MediaTypeDetector.isVideo(fileName = fileName, mimeType = mimeType)
 
     val isAudio: Boolean
-        get() = mimeType.startsWith("audio/", ignoreCase = true) ||
-            fileName.endsWith(".mp3", true) ||
-            fileName.endsWith(".m4a", true) ||
-            fileName.endsWith(".flac", true) ||
-            fileName.endsWith(".wav", true) ||
-            fileName.endsWith(".ogg", true) ||
-            fileName.endsWith(".aac", true) ||
-            fileName.endsWith(".opus", true) ||
-            fileName.endsWith(".wma", true)
+        get() = MediaTypeDetector.isAudio(fileName = fileName, mimeType = mimeType)
 
     val isImage: Boolean
-        get() = mimeType.startsWith("image/", ignoreCase = true) ||
-            fileName.endsWith(".jpg", true) ||
-            fileName.endsWith(".jpeg", true) ||
-            fileName.endsWith(".png", true) ||
-            fileName.endsWith(".webp", true) ||
-            fileName.endsWith(".heic", true)
+        get() = MediaTypeDetector.isImage(fileName = fileName, mimeType = mimeType)
 }
 
 /**

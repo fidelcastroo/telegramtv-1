@@ -33,6 +33,8 @@ import com.telegramplus.service.CourseAudioPlaybackService
 import com.telegramplus.service.CourseAudioState
 import com.telegramplus.service.StreamProxyForegroundService
 import com.telegramplus.telegram.TelegramVfsIndexSerializer
+import com.telegramplus.util.DetectedMediaKind
+import com.telegramplus.util.MediaTypeDetector
 import com.telegramplus.util.MimeTypeResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -259,19 +261,11 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
     }
 
     private fun isLikelyAudioOrVideo(name: String, mime: String?): Boolean {
-        val lower = name.lowercase()
-        return (mime?.startsWith("video/") == true || mime?.startsWith("audio/") == true) ||
-            lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".ts") ||
-            lower.endsWith(".m4v") || lower.endsWith(".mov") || lower.endsWith(".avi") ||
-            lower.endsWith(".webm") || lower.endsWith(".mp3") || lower.endsWith(".m4a") ||
-            lower.endsWith(".flac") || lower.endsWith(".ogg") || lower.endsWith(".opus")
+        return MediaTypeDetector.isAudioOrVideo(fileName = name, mimeType = mime)
     }
 
     private fun isLikelyImage(name: String, mime: String?): Boolean {
-        val lower = name.lowercase()
-        return (mime?.startsWith("image/") == true) ||
-            lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") ||
-            lower.endsWith(".webp") || lower.endsWith(".heic")
+        return MediaTypeDetector.isImage(fileName = name, mimeType = mime)
     }
 
     fun resolveLocalFileInputs(uris: List<Uri>): List<CourseLessonInput> {
@@ -453,20 +447,11 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    fun playCourseLessonAsVideo(course: CourseEntity, lesson: CourseLessonEntity, overridePosMs: Long = -1L) {
+    fun playCourseLesson(course: CourseEntity, lesson: CourseLessonEntity, overridePosMs: Long = -1L) {
         viewModelScope.launch {
-            if (courseAudioState.value.isActive) {
-                _isAudioPlayerExpanded.value = false
-                CourseAudioPlaybackService.stopServicePlayback(app)
-            }
             val lessons = container.courseRepository.getLessonsForCourse(course.id)
             val freshCourse = container.database.courseDao().getCourseById(course.id) ?: course
             val freshLesson = lessons.firstOrNull { it.id == lesson.id } ?: lesson
-            val resolvedUrl = resolveLessonStreamUrl(freshLesson)
-            if (resolvedUrl == null) {
-                _messages.emit("Ders akışı başlatılamadı (oturum veya dosya bulunamadı)")
-                return@launch
-            }
             val rawPos = if (overridePosMs >= 0L) overridePosMs else freshLesson.lastPositionMs
             val startPos = if (overridePosMs < 0L &&
                 freshLesson.isCompleted &&
@@ -476,6 +461,46 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
                 0L
             } else {
                 rawPos.coerceAtLeast(0L)
+            }
+
+            val detectedKind = when {
+                freshLesson.sourceType == "TELEGRAM" && !freshLesson.driveFileId.isNullOrBlank() -> {
+                    val cachedVault = container.offlineVaultManager.getExistingVaultForTelegramFile(freshLesson.driveFileId)
+                    val tgEntry = if (cachedVault == null) {
+                        container.telegramVfsRepository.getFileWithChunks(freshLesson.driveFileId)?.first
+                    } else null
+                    val effectiveName = cachedVault?.fileName ?: tgEntry?.fileName ?: freshLesson.title
+                    val effectiveMime = cachedVault?.mimeType ?: tgEntry?.mimeType ?: freshLesson.mimeType
+                    MediaTypeDetector.detect(fileName = effectiveName, mimeType = effectiveMime)
+                }
+                else -> MediaTypeDetector.detectFromLocalUriOrMetadata(
+                    context = app,
+                    uriString = freshLesson.localUri,
+                    fileName = freshLesson.title,
+                    mimeType = freshLesson.mimeType
+                )
+            }
+
+            if (detectedKind == DetectedMediaKind.AUDIO) {
+                _activeCourseSession.value = null
+                CourseAudioPlaybackService.startPlaylist(
+                    context = app,
+                    courseId = freshCourse.id,
+                    startLessonId = freshLesson.id,
+                    startPositionMs = startPos
+                )
+                _isAudioPlayerExpanded.value = true
+                return@launch
+            }
+
+            if (courseAudioState.value.isActive) {
+                _isAudioPlayerExpanded.value = false
+                CourseAudioPlaybackService.stopServicePlayback(app)
+            }
+            val resolvedUrl = resolveLessonStreamUrl(freshLesson)
+            if (resolvedUrl == null) {
+                _messages.emit("Ders akışı başlatılamadı (oturum veya dosya bulunamadı)")
+                return@launch
             }
             _activeCourseSession.value = ActiveCourseVideoSession(
                 course = freshCourse,
@@ -487,20 +512,7 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    fun playCourseLessonAsAudio(courseId: String, lessonId: String, overridePosMs: Long = -1L) {
-        viewModelScope.launch {
-            _activeCourseSession.value = null
-            CourseAudioPlaybackService.startPlaylist(
-                context = app,
-                courseId = courseId,
-                startLessonId = lessonId,
-                startPositionMs = overridePosMs
-            )
-            _messages.emit("Arka plan ses oynatıcısı başlatıldı")
-        }
-    }
-
-    fun switchCourseVideoToBackgroundAudio(lessonId: String, positionMs: Long, speed: Float) {
+    fun handOffAudioOnlyCourseLesson(lessonId: String, positionMs: Long, speed: Float) {
         val session = _activeCourseSession.value ?: return
         viewModelScope.launch {
             container.courseRepository.updateLessonProgress(lessonId, positionMs, session.currentLesson.durationMs)
@@ -512,21 +524,7 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
                 startPositionMs = positionMs,
                 speed = speed
             )
-            _messages.emit("Arka plan ses moduna geçildi")
-        }
-    }
-
-    fun switchBackgroundAudioToVideo() {
-        val audio = courseAudioState.value
-        val cId = audio.courseId ?: return
-        val lId = audio.currentLessonId ?: return
-        val pos = audio.positionMs
-        viewModelScope.launch {
-            _isAudioPlayerExpanded.value = false
-            CourseAudioPlaybackService.stopServicePlayback(app)
-            val course = container.database.courseDao().getCourseById(cId) ?: return@launch
-            val lesson = container.database.courseDao().getLessonById(lId) ?: return@launch
-            playCourseLessonAsVideo(course, lesson, overridePosMs = pos)
+            _isAudioPlayerExpanded.value = true
         }
     }
 
@@ -639,7 +637,7 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
                 }
                 container.tdLibManager.awaitReadyIfConfigured(8_000L)
                 val tgEntry = container.telegramVfsRepository.getFileWithChunks(lesson.driveFileId)?.first
-                val resolvedName = tgEntry?.fileName ?: "${lesson.title}.mp4"
+                val resolvedName = tgEntry?.fileName?.takeIf { it.isNotBlank() } ?: lesson.title
                 val resolvedMime = MimeTypeResolver.resolve(resolvedName, tgEntry?.mimeType ?: lesson.mimeType)
                 StreamProxyForegroundService.start(app, resolvedName)
                 container.streamProxyServer.registerTelegramStreamAndBuildUrl(

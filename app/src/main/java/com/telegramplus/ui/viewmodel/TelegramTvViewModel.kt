@@ -35,7 +35,9 @@ import com.telegramplus.service.TransferForegroundService
 import com.telegramplus.telegram.TdLibManager
 import com.telegramplus.telegram.TelegramSessionState
 import com.telegramplus.telegram.TelegramVfsIndexSerializer
+import com.telegramplus.util.DetectedMediaKind
 import com.telegramplus.util.Formatters
+import com.telegramplus.util.MediaTypeDetector
 import com.telegramplus.util.MimeTypeResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -825,6 +827,26 @@ class TelegramTvViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun handOffActiveVideoToAudio(file: CloudMediaItem, streamUrl: String, positionMs: Long) {
+        val currentIsTelegram = _mediaViewer.value.activeVideoIsTelegram
+        val isLocalVault = !currentIsTelegram &&
+            (streamUrl.contains("vaultId=", ignoreCase = true) ||
+                streamUrl.startsWith("file://") ||
+                streamUrl.startsWith("/"))
+        _mediaViewer.update {
+            it.copy(
+                activeVideo = null,
+                activeVideoCustomUrl = null,
+                activeVideoInitialPositionMs = 0L,
+                activeVideoSubtitleVtt = null,
+                activeAudio = file,
+                activeAudioStreamUrl = streamUrl,
+                activeAudioIsLocalVault = isLocalVault,
+                activeAudioInitialPositionMs = positionMs.coerceAtLeast(0L)
+            )
+        }
+    }
+
     fun closePhotoGallery() {
         _mediaViewer.update { it.copy(photoGallery = emptyList(), photoStartIndex = 0) }
     }
@@ -878,72 +900,82 @@ class TelegramTvViewModel(application: Application) : AndroidViewModel(applicati
             }
             return
         }
-        val media = CloudMediaItem(
-            id = item.id,
-            name = item.fileName,
-            mimeType = item.mimeType,
-            size = item.sizeBytes.toString()
-        )
-        val isEncryptedVault = item.localFilePath.endsWith(".tgv", ignoreCase = true)
-        when {
-            item.isVideo -> {
-                StreamProxyForegroundService.start(app, item.fileName)
-                val streamUrl = if (isEncryptedVault) {
-                    container.streamProxyServer.registerVaultStreamAndBuildUrl(
-                        vaultId = item.id,
-                        fileName = item.fileName,
-                        mimeType = item.mimeType,
-                        fileSize = item.sizeBytes,
-                        localFilePath = item.localFilePath,
-                        keyBytes = container.offlineVaultManager.getOrCreateMasterKey()
-                    )
-                } else {
-                    Uri.fromFile(file).toString()
-                }
-                _mediaViewer.update {
-                    it.copy(
-                        activeVideo = media,
-                        activeVideoCustomUrl = streamUrl,
-                        activeVideoIsTelegram = false,
-                        activeVideoInitialPositionMs = 0L,
-                        activeVideoSubtitleVtt = loadSavedSubtitleVtt(item.sourceFileId)
-                    )
-                }
+        viewModelScope.launch {
+            val media = CloudMediaItem(
+                id = item.id,
+                name = item.fileName,
+                mimeType = item.mimeType,
+                size = item.sizeBytes.toString()
+            )
+            val isEncryptedVault = item.localFilePath.endsWith(".tgv", ignoreCase = true)
+            val detectedKind = if (isEncryptedVault) {
+                MediaTypeDetector.detect(fileName = item.fileName, mimeType = item.mimeType)
+            } else {
+                MediaTypeDetector.detectFromLocalUriOrMetadata(
+                    context = app,
+                    uriString = file.absolutePath,
+                    fileName = item.fileName,
+                    mimeType = item.mimeType
+                )
             }
-            item.isAudio -> {
-                StreamProxyForegroundService.start(app, item.fileName)
-                val streamUrl = if (isEncryptedVault) {
-                    container.streamProxyServer.registerVaultStreamAndBuildUrl(
-                        vaultId = item.id,
-                        fileName = item.fileName,
-                        mimeType = item.mimeType,
-                        fileSize = item.sizeBytes,
-                        localFilePath = item.localFilePath,
-                        keyBytes = container.offlineVaultManager.getOrCreateMasterKey()
-                    )
-                } else {
-                    Uri.fromFile(file).toString()
+            when (detectedKind) {
+                DetectedMediaKind.VIDEO -> {
+                    StreamProxyForegroundService.start(app, item.fileName)
+                    val streamUrl = if (isEncryptedVault) {
+                        container.streamProxyServer.registerVaultStreamAndBuildUrl(
+                            vaultId = item.id,
+                            fileName = item.fileName,
+                            mimeType = item.mimeType,
+                            fileSize = item.sizeBytes,
+                            localFilePath = item.localFilePath,
+                            keyBytes = container.offlineVaultManager.getOrCreateMasterKey()
+                        )
+                    } else {
+                        Uri.fromFile(file).toString()
+                    }
+                    _mediaViewer.update {
+                        it.copy(
+                            activeVideo = media,
+                            activeVideoCustomUrl = streamUrl,
+                            activeVideoIsTelegram = false,
+                            activeVideoInitialPositionMs = 0L,
+                            activeVideoSubtitleVtt = loadSavedSubtitleVtt(item.sourceFileId)
+                        )
+                    }
                 }
-                _mediaViewer.update {
-                    it.copy(
-                        activeAudio = media,
-                        activeAudioStreamUrl = streamUrl,
-                        activeAudioIsLocalVault = true,
-                        activeAudioInitialPositionMs = 0L
-                    )
+                DetectedMediaKind.AUDIO -> {
+                    StreamProxyForegroundService.start(app, item.fileName)
+                    val streamUrl = if (isEncryptedVault) {
+                        container.streamProxyServer.registerVaultStreamAndBuildUrl(
+                            vaultId = item.id,
+                            fileName = item.fileName,
+                            mimeType = item.mimeType,
+                            fileSize = item.sizeBytes,
+                            localFilePath = item.localFilePath,
+                            keyBytes = container.offlineVaultManager.getOrCreateMasterKey()
+                        )
+                    } else {
+                        Uri.fromFile(file).toString()
+                    }
+                    _mediaViewer.update {
+                        it.copy(
+                            activeAudio = media,
+                            activeAudioStreamUrl = streamUrl,
+                            activeAudioIsLocalVault = true,
+                            activeAudioInitialPositionMs = 0L
+                        )
+                    }
                 }
-            }
-            item.isImage -> {
-                val uri = Uri.fromFile(file).toString()
-                _mediaViewer.update {
-                    it.copy(
-                        photoGallery = listOf(media.copy(thumbnailLink = uri)),
-                        photoStartIndex = 0
-                    )
+                DetectedMediaKind.IMAGE -> {
+                    val uri = Uri.fromFile(file).toString()
+                    _mediaViewer.update {
+                        it.copy(
+                            photoGallery = listOf(media.copy(thumbnailLink = uri)),
+                            photoStartIndex = 0
+                        )
+                    }
                 }
-            }
-            else -> {
-                viewModelScope.launch {
+                DetectedMediaKind.OTHER -> {
                     _events.emit(TelegramTvUiEvent.OpenLocalFile(file, item.mimeType))
                 }
             }
@@ -1887,7 +1919,7 @@ class TelegramTvViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             val res = container.firebaseCloudSyncManager.signInWithGoogle(activity)
             res.onSuccess {
-                _events.emit(TelegramTvUiEvent.ShowMessage("Google ile giriş başarılı (${it.displayName})"))
+                _events.emit(TelegramTvUiEvent.ShowMessage("Google ile giriş başarılı (${it.email})"))
             }.onFailure { e ->
                 if (e !is androidx.credentials.exceptions.GetCredentialCancellationException) {
                     _events.emit(TelegramTvUiEvent.ShowMessage("Google Giriş Hatası: ${e.localizedMessage ?: e.message}"))

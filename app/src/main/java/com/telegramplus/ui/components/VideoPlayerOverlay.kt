@@ -109,6 +109,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -170,6 +171,7 @@ fun VideoPlayerOverlay(
     onSyncWatchPartyHost: (positionMs: Long, isPlaying: Boolean, speed: Float) -> Unit = { _, _, _ -> },
     onOpenCastDialog: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
+    onAutoSwitchToAudio: ((positionMs: Long) -> Unit)? = null,
     onDownload: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -224,6 +226,7 @@ fun VideoPlayerOverlay(
     var videoHeight by remember { mutableIntStateOf(9) }
     var brightness by remember { mutableFloatStateOf(readInitialPlayerBrightness(context)) }
     var systemBrightnessBannerVisible by remember { mutableStateOf(false) }
+    var autoAudioSwitched by remember(file.id) { mutableStateOf(false) }
     var showRestartFromBeginningPill by remember(file.id, initialPositionMs, activeVirtualEpisode?.id) {
         val threshold = epWindow?.let { it.startMs + 3_000L } ?: 3_000L
         mutableStateOf(resolvedInitialPos >= threshold)
@@ -443,6 +446,24 @@ fun VideoPlayerOverlay(
     }
 
     DisposableEffect(exoPlayer) {
+        fun checkAudioOnlyTracksAndHandoff() {
+            if (onAutoSwitchToAudio != null &&
+                !autoAudioSwitched &&
+                !isLiveStream &&
+                exoPlayer.playbackState == Player.STATE_READY
+            ) {
+                val tracks = exoPlayer.currentTracks
+                val hasVideo = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 }
+                val hasAudio = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }
+                if (hasAudio && !hasVideo) {
+                    autoAudioSwitched = true
+                    exoPlayer.playWhenReady = false
+                    exoPlayer.pause()
+                    onAutoSwitchToAudio(exoPlayer.currentPosition.coerceAtLeast(0L))
+                }
+            }
+        }
+
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 playbackStateInt = playbackState
@@ -454,9 +475,14 @@ fun VideoPlayerOverlay(
                     recoveryStatusText = null
                     autoRecoverAttempts = 0
                     if (exoPlayer.duration > 0L) durationMs = exoPlayer.duration
+                    checkAudioOnlyTracksAndHandoff()
                 } else if (playbackState == Player.STATE_BUFFERING && recoveryStatusText == null) {
                     recoveryStatusText = if (isTelegramMedia) "İlk veri tamponu bekleniyor..." else "Akış hazırlanıyor..."
                 }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                checkAudioOnlyTracksAndHandoff()
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {

@@ -16,8 +16,8 @@ android {
     applicationId = "com.telegramplus"
     minSdk = 24
     targetSdk = 36
-    versionCode = 12
-    versionName = "4.0.1"
+    versionCode = 13
+    versionName = "4.0.2"
 
     ndk {
       abiFilters += "arm64-v8a"

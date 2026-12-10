@@ -237,32 +237,47 @@ class CourseAudioPlaybackService : MediaSessionService() {
             }
         }
 
-        private suspend fun resolvePlayableUri(app: TelegramTvApplication, lesson: CourseLessonEntity): Uri {
+        private data class ResolvedAudioSource(
+            val uri: Uri,
+            val fileName: String,
+            val mimeType: String
+        )
+
+        private suspend fun resolvePlayableUri(app: TelegramTvApplication, lesson: CourseLessonEntity): ResolvedAudioSource {
             return when {
                 lesson.sourceType == "TELEGRAM" && !lesson.driveFileId.isNullOrBlank() -> {
                     val cachedVault = app.container.offlineVaultManager.getExistingVaultForTelegramFile(lesson.driveFileId)
                     if (cachedVault != null) {
+                        val resolvedMime = MimeTypeResolver.resolve(cachedVault.fileName, cachedVault.mimeType)
                         StreamProxyForegroundService.start(app, cachedVault.fileName)
                         val vaultUrl = app.container.streamProxyServer.registerVaultStreamAndBuildUrl(
                             vaultId = cachedVault.id,
                             fileName = cachedVault.fileName,
-                            mimeType = cachedVault.mimeType,
+                            mimeType = resolvedMime,
                             fileSize = cachedVault.sizeBytes,
                             localFilePath = cachedVault.localFilePath,
                             keyBytes = app.container.offlineVaultManager.getOrCreateMasterKey()
                         )
-                        return Uri.parse(vaultUrl)
+                        return ResolvedAudioSource(Uri.parse(vaultUrl), cachedVault.fileName, resolvedMime)
                     }
-                    StreamProxyForegroundService.start(app, "${lesson.title}.mp4")
+                    app.container.tdLibManager.awaitReadyIfConfigured(8_000L)
+                    val tgEntry = app.container.telegramVfsRepository.getFileWithChunks(lesson.driveFileId)?.first
+                    val resolvedName = tgEntry?.fileName?.takeIf { it.isNotBlank() } ?: lesson.title
+                    val resolvedMime = MimeTypeResolver.resolve(resolvedName, tgEntry?.mimeType ?: lesson.mimeType)
+                    StreamProxyForegroundService.start(app, resolvedName)
                     val proxyUrl = app.container.streamProxyServer.registerTelegramStreamAndBuildUrl(
                         vfsFileId = lesson.driveFileId,
-                        fileName = "${lesson.title}.mp4",
-                        mimeType = lesson.mimeType,
-                        fileSize = 0L
+                        fileName = resolvedName,
+                        mimeType = resolvedMime,
+                        fileSize = tgEntry?.totalSize ?: 0L
                     )
-                    Uri.parse(proxyUrl)
+                    ResolvedAudioSource(Uri.parse(proxyUrl), resolvedName, resolvedMime)
                 }
-                else -> Uri.parse(lesson.localUri.orEmpty())
+                else -> {
+                    val localStr = lesson.localUri.orEmpty()
+                    val resolvedMime = MimeTypeResolver.resolve(lesson.title, lesson.mimeType)
+                    ResolvedAudioSource(Uri.parse(localStr), lesson.title, resolvedMime)
+                }
             }
         }
     }
@@ -378,8 +393,8 @@ class CourseAudioPlaybackService : MediaSessionService() {
                     serviceScope.launch {
                         delay(1_000L * audioRecoveryAttempts)
                         runCatching {
-                            val refreshedUri = resolvePlayableUri(app, targetLesson)
-                            val updatedItem = exo.currentMediaItem?.buildUpon()?.setUri(refreshedUri)?.build()
+                            val refreshedSource = resolvePlayableUri(app, targetLesson)
+                            val updatedItem = exo.currentMediaItem?.buildUpon()?.setUri(refreshedSource.uri)?.build()
                             if (updatedItem != null) {
                                 exo.setMediaItem(updatedItem, resumeMs)
                             } else {
@@ -547,7 +562,7 @@ class CourseAudioPlaybackService : MediaSessionService() {
             rawPos.coerceAtLeast(0L)
         }
 
-        val uri = resolvePlayableUri(app, targetLesson)
+        val resolvedSource = resolvePlayableUri(app, targetLesson)
         val extras = Bundle().apply {
             putString(EXTRA_COURSE_ID, course.id)
             putString(EXTRA_LESSON_ID, targetLesson.id)
@@ -561,12 +576,18 @@ class CourseAudioPlaybackService : MediaSessionService() {
             .setExtras(extras)
             .build()
 
-        val mediaItem = MediaItem.Builder()
+        val itemBuilder = MediaItem.Builder()
             .setMediaId(targetLesson.id)
-            .setUri(uri)
-            .setMimeType(MimeTypeResolver.resolve(targetLesson.title, targetLesson.mimeType))
+            .setUri(resolvedSource.uri)
             .setMediaMetadata(metadata)
-            .build()
+        Media3PlayerFactory.inferSafeMimeType(
+            fileName = resolvedSource.fileName,
+            rawMimeType = resolvedSource.mimeType,
+            streamUrl = resolvedSource.uri.toString()
+        )?.let { safeMime ->
+            itemBuilder.setMimeType(safeMime)
+        }
+        val mediaItem = itemBuilder.build()
 
         exo.setMediaItem(mediaItem, startMs)
         overrideSpeed?.let { Media3PlayerFactory.applySafeSpeed(exo, it) }

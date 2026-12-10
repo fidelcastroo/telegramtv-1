@@ -77,7 +77,6 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.UploadFile
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -129,6 +128,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -661,7 +661,7 @@ fun LessonCompletionBannerOverlay(
 fun CourseVideoPlayerOverlay(
     session: ActiveCourseVideoSession,
     isInPipMode: Boolean = false,
-    onSwitchToBackgroundAudio: (lessonId: String, positionMs: Long, speed: Float) -> Unit,
+    onAutoDetectedAudioOnly: (lessonId: String, positionMs: Long, speed: Float) -> Unit = { _, _, _ -> },
     onSelectLesson: (CourseLessonEntity) -> Unit,
     onSaveProgress: (lessonId: String, posMs: Long, durMs: Long) -> Unit,
     onRecordStudySecond: (lessonId: String) -> Unit,
@@ -710,6 +710,7 @@ fun CourseVideoPlayerOverlay(
     var videoHeight by remember { mutableIntStateOf(9) }
     var brightness by remember { mutableFloatStateOf(readInitialPlayerBrightness(context)) }
     var systemBrightnessBannerVisible by remember { mutableStateOf(false) }
+    var autoAudioSwitched by remember(lesson.id) { mutableStateOf(false) }
 
     val courseSharpenEffect = remember(lesson.id) {
         CinematicSharpenEffect(courseSharpnessMode)
@@ -755,7 +756,7 @@ fun CourseVideoPlayerOverlay(
     fun buildCourseMediaItem(streamUrl: String): MediaItem {
         val uri = if (streamUrl.startsWith("/")) Uri.fromFile(File(streamUrl)) else Uri.parse(streamUrl)
         val builder = MediaItem.Builder().setUri(uri)
-        Media3PlayerFactory.inferSafeMimeType(lesson.title, lesson.mimeType)?.let { safeMime ->
+        Media3PlayerFactory.inferSafeMimeType(lesson.title, lesson.mimeType, streamUrl)?.let { safeMime ->
             builder.setMimeType(safeMime)
         }
         return builder.build()
@@ -871,6 +872,24 @@ fun CourseVideoPlayerOverlay(
     }
 
     DisposableEffect(exoPlayer, lesson.id) {
+        fun checkAudioOnlyTracksAndHandoff() {
+            if (!autoAudioSwitched && exoPlayer.playbackState == Player.STATE_READY) {
+                val tracks = exoPlayer.currentTracks
+                val hasVideo = tracks.groups.any { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 }
+                val hasAudio = tracks.groups.any { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }
+                if (hasAudio && !hasVideo) {
+                    autoAudioSwitched = true
+                    exoPlayer.playWhenReady = false
+                    exoPlayer.pause()
+                    onAutoDetectedAudioOnly(
+                        lesson.id,
+                        exoPlayer.currentPosition.coerceAtLeast(0L),
+                        playbackSpeed
+                    )
+                }
+            }
+        }
+
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 playbackStateInt = playbackState
@@ -880,6 +899,7 @@ fun CourseVideoPlayerOverlay(
                     recoveryStatusText = null
                     autoRecoverAttempts = 0
                     if (exoPlayer.duration > 0L) durationMs = exoPlayer.duration
+                    checkAudioOnlyTracksAndHandoff()
                 } else if (playbackState == Player.STATE_BUFFERING && recoveryStatusText == null) {
                     recoveryStatusText = if (isTelegramMedia) "İlk veri tamponu bekleniyor..." else "Tamponlanıyor..."
                 } else if (playbackState == Player.STATE_ENDED) {
@@ -890,6 +910,10 @@ fun CourseVideoPlayerOverlay(
                     onSaveProgress(lesson.id, finalDur, finalDur)
                     onMarkLessonCompleted(lesson.id)
                 }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                checkAudioOnlyTracksAndHandoff()
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -1232,27 +1256,10 @@ fun CourseVideoPlayerOverlay(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         DrawerUtilityChip(
-                            label = "Arka Plan Sesi",
-                            icon = Icons.Rounded.Headphones,
-                            onClick = {
-                                settingsDrawerOpen = false
-                                onSwitchToBackgroundAudio(
-                                    lesson.id,
-                                    exoPlayer.currentPosition.coerceAtLeast(0L),
-                                    playbackSpeed
-                                )
-                            }
-                        )
-                        DrawerUtilityChip(
                             label = "SRT Seç",
                             icon = Icons.Rounded.UploadFile,
                             onClick = { localCourseSubLauncher.launch(arrayOf("*/*")) }
                         )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
                         DrawerUtilityChip(
                             label = "Kapak",
                             icon = Icons.Rounded.Image,
@@ -1262,7 +1269,12 @@ fun CourseVideoPlayerOverlay(
                                 onOpenCoverPhoto()
                             }
                         )
-                        if (onOpenExternalPlayer != null) {
+                    }
+                    if (onOpenExternalPlayer != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             DrawerUtilityChip(
                                 label = "Harici Aç",
                                 icon = Icons.AutoMirrored.Rounded.OpenInNew,
@@ -1447,7 +1459,6 @@ fun CourseAudioFullOverlay(
     onSeekTo: (Long) -> Unit,
     onSeekBy: (Long) -> Unit,
     onSetSpeed: (Float) -> Unit,
-    onSwitchToVideo: () -> Unit,
     onStopAndClose: () -> Unit
 ) {
     if (!state.isActive) return
@@ -1704,25 +1715,6 @@ fun CourseAudioFullOverlay(
                             }
                         }
                     }
-                }
-
-                // Bottom full-width outlined pill button "Videoya Geç"
-                OutlinedButton(
-                    onClick = onSwitchToVideo,
-                    border = BorderStroke(1.dp, Color(0xFF2D303B)),
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Videocam,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Videoya Geç", color = Color.White, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

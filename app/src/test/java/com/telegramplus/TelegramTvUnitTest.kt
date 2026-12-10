@@ -717,7 +717,7 @@ class TelegramTvUnitTest {
         assertNotNull(parsed)
 
         val restoredSettings = ConfigBackupSerializer.toAppSettings(parsed!!.settings)
-        assertEquals(AppThemeMode.DYNAMIC, restoredSettings.themeMode)
+        assertEquals(AppThemeMode.AMOLED, restoredSettings.themeMode)
         assertEquals(987654, restoredSettings.telegramApiId)
         assertEquals("tg_hash_xyz", restoredSettings.telegramApiHash)
         assertEquals("+905551234567", restoredSettings.telegramPhoneNumber)
@@ -801,6 +801,16 @@ class TelegramTvUnitTest {
         assertEquals(MimeTypes.VIDEO_MP4, Media3PlayerFactory.inferSafeMimeType("ders1.mp4", null))
         assertEquals(MimeTypes.VIDEO_MP2T, Media3PlayerFactory.inferSafeMimeType("yayin.ts", "text/vnd.trolltech.linguist"))
         assertEquals(MimeTypes.VIDEO_WEBM, Media3PlayerFactory.inferSafeMimeType("clip.webm", null))
+        assertEquals(MimeTypes.AUDIO_WEBM, Media3PlayerFactory.inferSafeMimeType("podcast.webm", "audio/webm"))
+        assertEquals(MimeTypes.AUDIO_MPEG, Media3PlayerFactory.inferSafeMimeType("track.mp3", null))
+        assertEquals(MimeTypes.AUDIO_MP4, Media3PlayerFactory.inferSafeMimeType("lesson.m4a", null))
+        assertEquals(MimeTypes.AUDIO_AAC, Media3PlayerFactory.inferSafeMimeType("voice.aac", null))
+        assertEquals(MimeTypes.AUDIO_FLAC, Media3PlayerFactory.inferSafeMimeType("master.flac", null))
+        assertEquals(MimeTypes.AUDIO_OPUS, Media3PlayerFactory.inferSafeMimeType("note.opus", null))
+        assertEquals(MimeTypes.AUDIO_OGG, Media3PlayerFactory.inferSafeMimeType("lecture.ogg", null))
+        assertEquals(MimeTypes.AUDIO_WAV, Media3PlayerFactory.inferSafeMimeType("sound.wav", null))
+        assertEquals(MimeTypes.AUDIO_AMR, Media3PlayerFactory.inferSafeMimeType("memo.amr", null))
+        assertEquals(MimeTypes.AUDIO_MATROSKA, Media3PlayerFactory.inferSafeMimeType("track.mka", null))
         assertNull(Media3PlayerFactory.inferSafeMimeType("iphone_clip.mov", "video/quicktime"))
 
         assertTrue(Media3PlayerFactory.isLocalStreamProxyUrl("http://127.0.0.1:41234/stream?id=abc&token=xyz"))
@@ -811,6 +821,39 @@ class TelegramTvUnitTest {
         assertTrue(Media3PlayerFactory.isLocalFileOrContentUri("file:///storage/emulated/0/video.mp4"))
         assertTrue(Media3PlayerFactory.isLocalFileOrContentUri("content://media/external/video/media/42"))
         assertEquals(3, Media3PlayerFactory.MAX_AUTO_RECOVER_ATTEMPTS)
+    }
+
+    @Test
+    fun media_type_detector_and_mime_resolver_classify_all_audio_and_video_formats() {
+        val audioSamples = listOf(
+            "a.mp3", "b.m4a", "c.aac", "d.flac", "e.ogg", "f.oga", "g.opus",
+            "h.wav", "i.wma", "j.alac", "k.amr", "l.aiff", "m.aif", "n.mka",
+            "o.ac3", "p.eac3", "q.dts", "r.wv", "s.ape", "t.mid", "u.midi"
+        )
+        audioSamples.forEach { fileName ->
+            assertEquals(
+                "Expected AUDIO for $fileName",
+                com.telegramplus.util.DetectedMediaKind.AUDIO,
+                com.telegramplus.util.MediaTypeDetector.detect(fileName = fileName, mimeType = "application/octet-stream")
+            )
+            assertTrue(
+                "Expected audio/* MIME for $fileName",
+                MimeTypeResolver.resolve(fileName, null).startsWith("audio/")
+            )
+        }
+
+        assertEquals(
+            com.telegramplus.util.DetectedMediaKind.AUDIO,
+            com.telegramplus.util.MediaTypeDetector.detect(fileName = "voice_note.webm", mimeType = "audio/webm")
+        )
+        assertEquals(
+            com.telegramplus.util.DetectedMediaKind.VIDEO,
+            com.telegramplus.util.MediaTypeDetector.detect(fileName = "lecture.webm", mimeType = "video/webm")
+        )
+        assertEquals(
+            com.telegramplus.util.DetectedMediaKind.VIDEO,
+            com.telegramplus.util.MediaTypeDetector.detect(fileName = "movie.mkv", mimeType = null)
+        )
     }
 
     @Test
