@@ -33,6 +33,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -77,6 +78,7 @@ fun AuthScreen(
     onClearError: () -> Unit,
     onSignInWithEmail: (email: String, password: String) -> Unit,
     onRegisterWithEmail: (email: String, password: String) -> Unit,
+    onQuickSignInWithEmail: (email: String) -> Unit,
     onForgotPassword: (email: String, onSent: () -> Unit) -> Unit,
     onContinueWithGoogle: () -> Unit
 ) {
@@ -101,7 +103,7 @@ fun AuthScreen(
     }
 
     Surface(
-        color = Color(0xFF05080E),
+        color = Color(0xFF000000),
         modifier = Modifier
             .fillMaxSize()
             .testTag("auth_screen")
@@ -111,7 +113,7 @@ fun AuthScreen(
                 .fillMaxSize()
                 .background(
                     Brush.radialGradient(
-                        colors = listOf(Color(0xFF0B1A2E), Color(0xFF05080E)),
+                        colors = listOf(Color(0xFF091424), Color(0xFF000000)),
                         center = Offset(540f, 180f),
                         radius = 1250f
                     )
@@ -170,20 +172,20 @@ fun AuthScreen(
                             .padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        listOf("Giriş yap", "Kaydol").forEachIndexed { idx, label ->
+                        listOf("Giriş Yap", "Kaydol").forEachIndexed { idx, label ->
                             val selected = selectedTab == idx
                             Surface(
+                                onClick = {
+                                    selectedTab = idx
+                                    onClearError()
+                                    resetSentNotice = null
+                                },
+                                enabled = !isBusy,
                                 color = if (selected) Color.White else Color.Transparent,
                                 shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxSize()
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .clickable {
-                                        selectedTab = idx
-                                        onClearError()
-                                        resetSentNotice = null
-                                    }
                                     .testTag(if (idx == 0) "auth_tab_login" else "auth_tab_register")
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -359,11 +361,13 @@ fun AuthScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 6.dp, bottom = 10.dp)
+                            .testTag("auth_error_banner")
                     ) {
                         Text(
                             text = authError.orEmpty(),
                             color = Color(0xFFFCA5A5),
                             fontSize = 13.sp,
+                            lineHeight = 18.sp,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                         )
                     }
@@ -419,14 +423,45 @@ fun AuthScreen(
                         )
                     } else {
                         Text(
-                            text = if (selectedTab == 0) "Giriş yap" else "Kaydol",
+                            text = if (selectedTab == 0) "Giriş Yap" else "Kaydol",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
 
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(12.dp))
+
+                // One-tap Quick Email Sign-In Button
+                OutlinedButton(
+                    onClick = {
+                        focusManager.clearFocus()
+                        onClearError()
+                        resetSentNotice = null
+                        onQuickSignInWithEmail(email)
+                    },
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, TvBrandBlue.copy(alpha = 0.65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = Color(0xFF0B1422),
+                        contentColor = TvBrandBlue,
+                        disabledContainerColor = Color(0xFF0B1422).copy(alpha = 0.6f),
+                        disabledContentColor = TvBrandBlue.copy(alpha = 0.5f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("auth_quick_email_button")
+                ) {
+                    Text(
+                        text = "E-posta ile Hızlı Giriş",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                Spacer(Modifier.height(20.dp))
 
                 // Divider: — ya da —
                 Row(
@@ -449,11 +484,12 @@ fun AuthScreen(
                     )
                 }
 
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(20.dp))
 
                 // White Pill Google Button
                 Button(
                     onClick = {
+                        focusManager.clearFocus()
                         onClearError()
                         resetSentNotice = null
                         onContinueWithGoogle()
@@ -478,7 +514,7 @@ fun AuthScreen(
                         GoogleColorGIcon(modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "Google ile devam et",
+                            text = "Google ile Giriş Yap",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color(0xFF0F172A)
@@ -487,10 +523,10 @@ fun AuthScreen(
                 }
 
                 Spacer(Modifier.weight(1f, fill = true))
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(24.dp))
 
                 Text(
-                    text = "Google ile devam ettiğinde hesabındaki e-posta ile otomatik giriş yaparsın.",
+                    text = "E-posta ile hızlı giriş yaptığında yalnızca e-posta adresinle doğrudan Ayarlar > Hesap oturumun açılır.",
                     color = Color(0xFF6B7B90),
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center,

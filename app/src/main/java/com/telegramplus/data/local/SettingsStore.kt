@@ -14,8 +14,41 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
+import java.security.MessageDigest
 
 private val Context.telegramTvPrefsDataStore: DataStore<Preferences> by preferencesDataStore(name = "drive_settings")
+
+@Immutable
+data class LocalAuthAccount(
+    val uid: String,
+    val email: String,
+    val passwordHash: String,
+    val createdAtMs: Long
+)
+
+object LocalAuthCrypto {
+    private val EMAIL_REGEX = Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")
+
+    fun normalizeEmail(raw: String): String = raw.trim().lowercase()
+
+    fun isValidEmail(raw: String): Boolean {
+        val clean = raw.trim()
+        return clean.isNotEmpty() && EMAIL_REGEX.matches(clean)
+    }
+
+    fun sha256Hex(input: String): String {
+        val bytes = MessageDigest.getInstance("SHA-256")
+            .digest(input.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun deterministicUid(email: String): String =
+        "local_${sha256Hex(normalizeEmail(email)).take(20)}"
+
+    fun hashPassword(email: String, password: String): String =
+        sha256Hex("tg_tv_local_v1:${normalizeEmail(email)}:$password")
+}
 
 @Immutable
 data class AppSettings(
@@ -88,6 +121,7 @@ class SettingsStore(private val context: Context) {
         val AUTH_USER_NAME = stringPreferencesKey("auth_user_name")
         val AUTH_USER_EMAIL = stringPreferencesKey("auth_user_email")
         val AUTH_USER_PHOTO = stringPreferencesKey("auth_user_photo")
+        val LOCAL_AUTH_ACCOUNTS_JSON = stringPreferencesKey("local_auth_accounts_json")
         val PURGED_STARTER_PROFILES_V1 = booleanPreferencesKey("purged_starter_profiles_v1")
         val SYNCED_VIRTUAL_EPISODE_TITLES_V401 = booleanPreferencesKey("synced_virtual_episode_titles_v401")
     }
@@ -196,6 +230,80 @@ class SettingsStore(private val context: Context) {
             it[Keys.AUTH_USER_EMAIL] = ""
             it[Keys.AUTH_USER_PHOTO] = ""
         }
+    }
+
+    suspend fun getLocalAuthAccount(email: String): LocalAuthAccount? {
+        val norm = LocalAuthCrypto.normalizeEmail(email)
+        if (norm.isBlank()) return null
+        val prefs = context.telegramTvPrefsDataStore.data.first()
+        val raw = prefs[Keys.LOCAL_AUTH_ACCOUNTS_JSON].orEmpty()
+        if (raw.isBlank()) return null
+        return runCatching {
+            val root = JSONObject(raw)
+            val entry = root.optJSONObject(norm) ?: return null
+            LocalAuthAccount(
+                uid = entry.optString("uid").ifBlank { LocalAuthCrypto.deterministicUid(norm) },
+                email = entry.optString("email").ifBlank { norm },
+                passwordHash = entry.optString("passwordHash"),
+                createdAtMs = entry.optLong("createdAtMs", System.currentTimeMillis())
+            )
+        }.getOrNull()
+    }
+
+    suspend fun upsertLocalAuthAccount(
+        email: String,
+        passwordHash: String,
+        createIfMissingOnly: Boolean = false
+    ): LocalAuthAccount {
+        val cleanEmail = email.trim()
+        val norm = LocalAuthCrypto.normalizeEmail(cleanEmail)
+        var resultAccount = LocalAuthAccount(
+            uid = LocalAuthCrypto.deterministicUid(norm),
+            email = cleanEmail,
+            passwordHash = passwordHash,
+            createdAtMs = System.currentTimeMillis()
+        )
+        context.telegramTvPrefsDataStore.edit { prefs ->
+            val root = runCatching {
+                val raw = prefs[Keys.LOCAL_AUTH_ACCOUNTS_JSON].orEmpty()
+                if (raw.isBlank()) JSONObject() else JSONObject(raw)
+            }.getOrElse { JSONObject() }
+
+            val existing = root.optJSONObject(norm)
+            if (existing != null && createIfMissingOnly) {
+                resultAccount = LocalAuthAccount(
+                    uid = existing.optString("uid").ifBlank { LocalAuthCrypto.deterministicUid(norm) },
+                    email = cleanEmail.ifBlank { existing.optString("email") },
+                    passwordHash = existing.optString("passwordHash"),
+                    createdAtMs = existing.optLong("createdAtMs", System.currentTimeMillis())
+                )
+            } else {
+                val resolvedUid = existing?.optString("uid")?.takeIf { it.isNotBlank() }
+                    ?: LocalAuthCrypto.deterministicUid(norm)
+                val resolvedCreatedAt = existing?.optLong("createdAtMs")?.takeIf { it > 0L }
+                    ?: System.currentTimeMillis()
+                val resolvedHash = if (passwordHash.isNotEmpty()) {
+                    passwordHash
+                } else {
+                    existing?.optString("passwordHash").orEmpty()
+                }
+                resultAccount = LocalAuthAccount(
+                    uid = resolvedUid,
+                    email = cleanEmail,
+                    passwordHash = resolvedHash,
+                    createdAtMs = resolvedCreatedAt
+                )
+                val entry = JSONObject().apply {
+                    put("uid", resultAccount.uid)
+                    put("email", resultAccount.email)
+                    put("passwordHash", resultAccount.passwordHash)
+                    put("createdAtMs", resultAccount.createdAtMs)
+                }
+                root.put(norm, entry)
+                prefs[Keys.LOCAL_AUTH_ACCOUNTS_JSON] = root.toString()
+            }
+        }
+        return resultAccount
     }
 
     suspend fun markPurgedStarterProfilesV1() {

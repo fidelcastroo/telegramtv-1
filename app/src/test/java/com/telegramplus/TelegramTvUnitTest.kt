@@ -11,6 +11,7 @@ import com.telegramplus.data.local.CourseLessonEntity
 import com.telegramplus.data.local.CourseStatsEntity
 import com.telegramplus.data.local.CourseStatsSummary
 import com.telegramplus.data.local.DownloadMode
+import com.telegramplus.data.local.LocalAuthCrypto
 import com.telegramplus.data.local.OfflineVaultEntity
 import com.telegramplus.data.local.TelegramAuthStep
 import com.telegramplus.data.local.TelegramVfsChunkEntity
@@ -854,6 +855,26 @@ class TelegramTvUnitTest {
             com.telegramplus.util.DetectedMediaKind.VIDEO,
             com.telegramplus.util.MediaTypeDetector.detect(fileName = "movie.mkv", mimeType = null)
         )
+    }
+
+    @Test
+    fun local_auth_crypto_validates_emails_and_hashes_deterministically() {
+        assertTrue(LocalAuthCrypto.isValidEmail("user@example.com"))
+        assertTrue(LocalAuthCrypto.isValidEmail("  Test.User+tv@gmail.com  "))
+        assertFalse(LocalAuthCrypto.isValidEmail(""))
+        assertFalse(LocalAuthCrypto.isValidEmail("invalid-email"))
+        assertFalse(LocalAuthCrypto.isValidEmail("user@nodot"))
+
+        val uidA = LocalAuthCrypto.deterministicUid("User@Example.com")
+        val uidB = LocalAuthCrypto.deterministicUid("  user@example.com ")
+        assertEquals(uidA, uidB)
+        assertTrue(uidA.startsWith("local_"))
+
+        val hash1 = LocalAuthCrypto.hashPassword("User@Example.com", "secret123")
+        val hash2 = LocalAuthCrypto.hashPassword("user@example.com", "secret123")
+        val hash3 = LocalAuthCrypto.hashPassword("user@example.com", "wrong123")
+        assertEquals(hash1, hash2)
+        assertFalse(hash1 == hash3)
     }
 
     @Test

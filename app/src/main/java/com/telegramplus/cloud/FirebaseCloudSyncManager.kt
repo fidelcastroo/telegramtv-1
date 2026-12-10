@@ -9,10 +9,14 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
@@ -36,6 +40,7 @@ import com.telegramplus.data.local.CourseStatsEntity
 import com.telegramplus.data.local.CustomPlaylistEntity
 import com.telegramplus.data.local.CustomPlaylistItemEntity
 import com.telegramplus.data.local.DriveDatabase
+import com.telegramplus.data.local.LocalAuthCrypto
 import com.telegramplus.data.local.MovieCategoryEntity
 import com.telegramplus.data.local.MovieEntity
 import com.telegramplus.data.local.PlaybackProgressEntity
@@ -53,6 +58,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,6 +70,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Immutable
@@ -510,22 +517,100 @@ class FirebaseCloudSyncManager(
         }
     }
 
+    private suspend fun signInLocallyWithEmail(
+        cleanEmail: String,
+        passwordHash: String,
+        createIfMissingOnly: Boolean,
+        requireMatchingExistingPassword: Boolean,
+        logTagMessage: String
+    ): Result<GoogleAuthUser> {
+        val existing = settingsStore.getLocalAuthAccount(cleanEmail)
+        if (requireMatchingExistingPassword &&
+            existing != null &&
+            existing.passwordHash.isNotEmpty() &&
+            existing.passwordHash != passwordHash
+        ) {
+            val errMsg = "E-posta adresi veya şifre hatalı."
+            _syncStatus.update { it.copy(isAuthBusy = false, error = errMsg) }
+            return Result.failure(IllegalArgumentException(errMsg))
+        }
+        val account = settingsStore.upsertLocalAuthAccount(
+            email = cleanEmail,
+            passwordHash = passwordHash,
+            createIfMissingOnly = createIfMissingOnly
+        )
+        val localUser = GoogleAuthUser(
+            uid = account.uid,
+            displayName = cleanEmail.substringBefore('@').ifBlank { "Kullanıcı" },
+            email = account.email,
+            photoUrl = null
+        )
+        persistSessionLock(localUser)
+        _currentUser.value = localUser
+        _syncStatus.update { it.copy(isAuthBusy = false, error = null) }
+        logStore.add("AUTH", "$logTagMessage: ${localUser.email}")
+        return Result.success(localUser)
+    }
+
+    private fun shouldFallbackToLocalAuth(e: Throwable): Boolean {
+        if (e is TimeoutCancellationException || e is FirebaseNetworkException) return true
+        val msg = buildString {
+            var cur: Throwable? = e
+            var depth = 0
+            while (cur != null && depth < 6) {
+                append(cur.javaClass.simpleName).append(' ')
+                append(cur.message.orEmpty()).append(' ')
+                cur = cur.cause
+                depth++
+            }
+        }.uppercase()
+        if (e is FirebaseAuthException) {
+            val code = e.errorCode.uppercase()
+            if (code.contains("OPERATION_NOT_ALLOWED") ||
+                code.contains("CONFIGURATION_NOT_FOUND") ||
+                code.contains("INTERNAL_ERROR") ||
+                code.contains("NETWORK") ||
+                code.contains("API_KEY") ||
+                code.contains("APP_NOT_AUTHORIZED")
+            ) {
+                return true
+            }
+        }
+        return msg.contains("CONFIGURATION_NOT_FOUND") ||
+            msg.contains("OPERATION_NOT_ALLOWED") ||
+            msg.contains("NETWORK") ||
+            msg.contains("DEVELOPER_ERROR") ||
+            msg.contains("API_NOT_CONNECTED") ||
+            msg.contains("TIMEOUT")
+    }
+
     suspend fun signInWithEmail(email: String, password: String): Result<GoogleAuthUser> =
         withContext(Dispatchers.IO) {
-            val firebaseAuth = auth ?: return@withContext Result.failure(
-                IllegalStateException("Bulut kimlik doğrulaması bu cihazda yapılandırılmamış.")
-            )
             val cleanEmail = email.trim()
-            if (cleanEmail.isBlank() || password.length < 6) {
+            if (!LocalAuthCrypto.isValidEmail(cleanEmail) || password.length < 6) {
                 val errMsg = "Geçerli bir e-posta ve en az 6 karakterli şifre girin."
                 _syncStatus.update { it.copy(isAuthBusy = false, error = errMsg) }
                 return@withContext Result.failure(IllegalArgumentException(errMsg))
             }
             _syncStatus.update { it.copy(isAuthBusy = true, error = null) }
+            val passwordHash = LocalAuthCrypto.hashPassword(cleanEmail, password)
+            val firebaseAuth = auth
+            if (firebaseAuth == null) {
+                return@withContext signInLocallyWithEmail(
+                    cleanEmail = cleanEmail,
+                    passwordHash = passwordHash,
+                    createIfMissingOnly = false,
+                    requireMatchingExistingPassword = true,
+                    logTagMessage = "Yerel e-posta oturumu açıldı"
+                )
+            }
             try {
-                firebaseAuth.signInWithEmailAndPassword(cleanEmail, password).await()
+                withTimeout(10_000L) {
+                    firebaseAuth.signInWithEmailAndPassword(cleanEmail, password).await()
+                }
                 val mapped = firebaseAuth.currentUser?.toGoogleAuthUser()
                     ?: throw IllegalStateException("Oturum açılamadı.")
+                settingsStore.upsertLocalAuthAccount(cleanEmail, passwordHash)
                 persistSessionLock(mapped)
                 _currentUser.value = mapped
                 runCatching { restoreFromCloud(silent = false) }
@@ -533,19 +618,29 @@ class FirebaseCloudSyncManager(
                 logStore.add("AUTH", "E-posta ile giriş yapıldı: ${mapped.email}")
                 Result.success(mapped)
             } catch (e: Exception) {
-                val msg = mapAuthExceptionToTurkish(e)
-                _syncStatus.update { it.copy(isAuthBusy = false, error = msg) }
-                Result.failure(IllegalStateException(msg, e))
+                val localMatch = settingsStore.getLocalAuthAccount(cleanEmail)
+                if (shouldFallbackToLocalAuth(e) ||
+                    (localMatch != null && (localMatch.passwordHash.isEmpty() || localMatch.passwordHash == passwordHash))
+                ) {
+                    signInLocallyWithEmail(
+                        cleanEmail = cleanEmail,
+                        passwordHash = passwordHash,
+                        createIfMissingOnly = false,
+                        requireMatchingExistingPassword = true,
+                        logTagMessage = "Yerel fallback ile giriş yapıldı"
+                    )
+                } else {
+                    val msg = mapAuthExceptionToTurkish(e)
+                    _syncStatus.update { it.copy(isAuthBusy = false, error = msg) }
+                    Result.failure(IllegalStateException(msg, e))
+                }
             }
         }
 
     suspend fun registerWithEmail(email: String, password: String): Result<GoogleAuthUser> =
         withContext(Dispatchers.IO) {
-            val firebaseAuth = auth ?: return@withContext Result.failure(
-                IllegalStateException("Bulut kimlik doğrulaması bu cihazda yapılandırılmamış.")
-            )
             val cleanEmail = email.trim()
-            if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
+            if (!LocalAuthCrypto.isValidEmail(cleanEmail)) {
                 val errMsg = "Lütfen geçerli bir e-posta adresi girin."
                 _syncStatus.update { it.copy(isAuthBusy = false, error = errMsg) }
                 return@withContext Result.failure(IllegalArgumentException(errMsg))
@@ -556,10 +651,24 @@ class FirebaseCloudSyncManager(
                 return@withContext Result.failure(IllegalArgumentException(errMsg))
             }
             _syncStatus.update { it.copy(isAuthBusy = true, error = null) }
+            val passwordHash = LocalAuthCrypto.hashPassword(cleanEmail, password)
+            val firebaseAuth = auth
+            if (firebaseAuth == null) {
+                return@withContext signInLocallyWithEmail(
+                    cleanEmail = cleanEmail,
+                    passwordHash = passwordHash,
+                    createIfMissingOnly = false,
+                    requireMatchingExistingPassword = false,
+                    logTagMessage = "Yerel hesap oluşturuldu"
+                )
+            }
             try {
-                firebaseAuth.createUserWithEmailAndPassword(cleanEmail, password).await()
+                withTimeout(10_000L) {
+                    firebaseAuth.createUserWithEmailAndPassword(cleanEmail, password).await()
+                }
                 val mapped = firebaseAuth.currentUser?.toGoogleAuthUser()
                     ?: throw IllegalStateException("Hesap oluşturulamadı.")
+                settingsStore.upsertLocalAuthAccount(cleanEmail, passwordHash)
                 persistSessionLock(mapped)
                 _currentUser.value = mapped
                 runCatching { restoreFromCloud(silent = false) }
@@ -567,21 +676,52 @@ class FirebaseCloudSyncManager(
                 logStore.add("AUTH", "Yeni hesap oluşturuldu: ${mapped.email}")
                 Result.success(mapped)
             } catch (e: Exception) {
-                val msg = mapAuthExceptionToTurkish(e)
-                _syncStatus.update { it.copy(isAuthBusy = false, error = msg) }
-                Result.failure(IllegalStateException(msg, e))
+                if (shouldFallbackToLocalAuth(e)) {
+                    signInLocallyWithEmail(
+                        cleanEmail = cleanEmail,
+                        passwordHash = passwordHash,
+                        createIfMissingOnly = false,
+                        requireMatchingExistingPassword = false,
+                        logTagMessage = "Yerel fallback hesap oluşturuldu"
+                    )
+                } else {
+                    val msg = mapAuthExceptionToTurkish(e)
+                    _syncStatus.update { it.copy(isAuthBusy = false, error = msg) }
+                    Result.failure(IllegalStateException(msg, e))
+                }
             }
+        }
+
+    suspend fun quickSignInWithEmail(email: String): Result<GoogleAuthUser> =
+        withContext(Dispatchers.IO) {
+            val cleanEmail = email.trim()
+            if (!LocalAuthCrypto.isValidEmail(cleanEmail)) {
+                val errMsg = "Hızlı giriş için lütfen geçerli bir e-posta adresi girin."
+                _syncStatus.update { it.copy(isAuthBusy = false, error = errMsg) }
+                return@withContext Result.failure(IllegalArgumentException(errMsg))
+            }
+            _syncStatus.update { it.copy(isAuthBusy = true, error = null) }
+            signInLocallyWithEmail(
+                cleanEmail = cleanEmail,
+                passwordHash = "",
+                createIfMissingOnly = true,
+                requireMatchingExistingPassword = false,
+                logTagMessage = "E-posta ile hızlı giriş yapıldı"
+            )
         }
 
     suspend fun sendPasswordResetEmail(email: String): Result<Unit> =
         withContext(Dispatchers.IO) {
-            val firebaseAuth = auth ?: return@withContext Result.failure(
-                IllegalStateException("Bulut kimlik doğrulaması bu cihazda yapılandırılmamış.")
-            )
+            val firebaseAuth = auth
+            if (firebaseAuth == null) {
+                val msg = "Bulut kimlik doğrulaması bu derlemede yapılandırılmamış. 'E-posta ile Hızlı Giriş' seçeneğini kullanabilirsiniz."
+                _syncStatus.update { it.copy(isAuthBusy = false, error = msg) }
+                return@withContext Result.failure(IllegalStateException(msg))
+            }
             val cleanEmail = email.trim()
-            if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
-                val msg = "Şifre sıfırlama bağlantısı için önce e-posta adresinizi girin."
-                _syncStatus.update { it.copy(error = msg) }
+            if (!LocalAuthCrypto.isValidEmail(cleanEmail)) {
+                val msg = "Şifre sıfırlama bağlantısı için önce geçerli bir e-posta adresi girin."
+                _syncStatus.update { it.copy(isAuthBusy = false, error = msg) }
                 return@withContext Result.failure(IllegalArgumentException(msg))
             }
             _syncStatus.update { it.copy(isAuthBusy = true, error = null) }
@@ -598,19 +738,23 @@ class FirebaseCloudSyncManager(
         }
 
     suspend fun signInWithGoogle(activity: Activity): Result<GoogleAuthUser> = withContext(Dispatchers.Main) {
-        val firebaseAuth = auth ?: return@withContext Result.failure(
-            IllegalStateException("Bulut kimlik doğrulaması bu cihazda yapılandırılmamış.")
-        )
+        val firebaseAuth = auth
+        if (firebaseAuth == null) {
+            val msg = "Firebase yapılandırması (google-services.json) bu derlemede bulunamadı. Google ile giriş kullanılamıyor; aşağıdan e-posta veya 'E-posta ile Hızlı Giriş' ile devam edebilirsiniz."
+            _syncStatus.update { it.copy(isAuthBusy = false, error = msg) }
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
+        val webClientId = resolveDefaultWebClientId()
+        if (webClientId.isBlank()) {
+            val msg = "Google Giriş Yapılandırma Kimliği (default_web_client_id) bulunamadı. Aşağıdan e-posta veya 'E-posta ile Hızlı Giriş' ile giriş yapabilirsiniz."
+            _syncStatus.update { it.copy(isAuthBusy = false, error = msg) }
+            return@withContext Result.failure(IllegalStateException(msg))
+        }
         if (!isAuthInProgress.compareAndSet(false, true)) {
             return@withContext Result.failure(GetCredentialCancellationException("Oturum açma işlemi devam ediyor."))
         }
         _syncStatus.update { it.copy(isAuthBusy = true, error = null) }
         try {
-            val webClientId = resolveDefaultWebClientId()
-            if (webClientId.isBlank()) {
-                throw IllegalStateException("Google Giriş Yapılandırma Kimliği (default_web_client_id) bulunamadı.")
-            }
-
             suspend fun signInWithCredentialResult(cred: androidx.credentials.Credential): GoogleAuthUser {
                 if (cred is CustomCredential &&
                     cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -658,10 +802,19 @@ class FirebaseCloudSyncManager(
             logStore.add("AUTH", "Google ile giriş yapıldı: ${mapped.email}")
             return@withContext Result.success(mapped)
         } catch (cancel: GetCredentialCancellationException) {
-            _syncStatus.update { it.copy(isAuthBusy = false, error = null) }
-            Result.failure(cancel)
+            val cancelMsg = cancel.localizedMessage?.takeIf {
+                it.contains("10") || it.contains("DEVELOPER_ERROR", ignoreCase = true)
+            }
+            if (cancelMsg != null) {
+                val mappedMsg = mapAuthExceptionToTurkish(cancel)
+                _syncStatus.update { it.copy(isAuthBusy = false, error = mappedMsg) }
+                Result.failure(IllegalStateException(mappedMsg, cancel))
+            } else {
+                _syncStatus.update { it.copy(isAuthBusy = false, error = null) }
+                Result.failure(cancel)
+            }
         } catch (e: Exception) {
-            val msg = mapAuthExceptionToTurkish(e).ifBlank { e.localizedMessage ?: "Google hesabı seçilemedi." }
+            val msg = mapAuthExceptionToTurkish(e)
             _syncStatus.update { it.copy(isAuthBusy = false, error = msg) }
             Result.failure(IllegalStateException(msg, e))
         } finally {
@@ -1545,13 +1698,41 @@ class FirebaseCloudSyncManager(
     }
 
     private fun mapAuthExceptionToTurkish(e: Exception): String {
+        val fullDetail = buildString {
+            var cur: Throwable? = e
+            var depth = 0
+            while (cur != null && depth < 6) {
+                append(cur.javaClass.simpleName).append(": ")
+                append(cur.message.orEmpty()).append(' ')
+                cur = cur.cause
+                depth++
+            }
+        }
+        val upper = fullDetail.uppercase()
+        if (upper.contains("DEVELOPER_ERROR") ||
+            upper.contains("STATUS CODE: 10") ||
+            upper.contains("10:") ||
+            upper.contains("SHA-1") ||
+            upper.contains("SHA1") ||
+            upper.contains("FINGERPRINT")
+        ) {
+            return "Google Giriş yapılandırma hatası (DEVELOPER_ERROR / SHA-1 uyuşmazlığı). Bu derleme imzası Firebase konsolunda tanımlı değil; aşağıdan e-posta ile giriş yapabilirsiniz."
+        }
         return when (e) {
             is FirebaseAuthInvalidUserException -> "Bu e-posta adresine kayıtlı bir hesap bulunamadı."
             is FirebaseAuthInvalidCredentialsException -> "E-posta adresi veya şifre hatalı."
             is FirebaseAuthUserCollisionException -> "Bu e-posta adresi ile zaten kayıtlı bir hesap var."
             is FirebaseAuthWeakPasswordException -> "Şifre çok zayıf. Lütfen en az 6 karakter girin."
-            is FirebaseAuthException -> e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Kimlik doğrulama başarısız oldu."
-            else -> e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Giriş işlemi tamamlanamadı."
+            is FirebaseNetworkException -> "İnternet bağlantısı veya Firebase sunucusuna ulaşılamadı."
+            is NoCredentialException -> "Cihazda oturum açmaya uygun Google hesabı bulunamadı. Aşağıdan e-posta veya 'E-posta ile Hızlı Giriş' ile devam edebilirsiniz."
+            is GetCredentialProviderConfigurationException,
+            is GetCredentialUnsupportedException -> "Google Giriş sağlayıcısı bu cihazda veya derlemede yapılandırılmamış. Lütfen e-posta ile giriş yapın."
+            is GetCredentialException -> e.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: "Google Kimlik Yöneticisi başlatılamadı. Lütfen e-posta ile giriş yapın."
+            is FirebaseAuthException -> e.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: "Kimlik doğrulama başarısız oldu."
+            else -> e.localizedMessage?.takeIf { it.isNotBlank() }
+                ?: "Giriş işlemi tamamlanamadı."
         }
     }
 

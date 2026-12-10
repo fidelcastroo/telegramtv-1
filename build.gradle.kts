@@ -11,5 +11,5 @@ tasks.register<Sync>("exportDebugApk") {
   dependsOn(":app:assembleDebug")
   from(layout.projectDirectory.file("app/build/outputs/apk/debug/app-debug.apk"))
   into(layout.projectDirectory.dir("apk"))
-  rename("app-debug.apk", "TelegramTV+-v4.0.2-debug.apk")
+  rename("app-debug.apk", "TelegramTV+-v4.0.3-debug.apk")
 }

@@ -6,6 +6,7 @@ import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.ContextWrapper
 import kotlinx.coroutines.launch
 import android.content.Intent
 import android.content.IntentFilter
@@ -212,6 +213,7 @@ class MainActivity : ComponentActivity() {
                             onClearError = viewModel::clearAuthError,
                             onSignInWithEmail = viewModel::signInWithEmail,
                             onRegisterWithEmail = viewModel::registerWithEmail,
+                            onQuickSignInWithEmail = viewModel::quickSignInWithEmail,
                             onForgotPassword = viewModel::sendPasswordReset,
                             onContinueWithGoogle = { viewModel.signInWithGoogle(this@MainActivity) }
                         )
@@ -1396,8 +1398,22 @@ private fun TelegramTvRootApp(
                 errorText = watchPartyError,
                 onRequestGoogleSignIn = {
                     showWatchPartyDialog = false
-                    scope.launch {
-                        viewModel.signInWithGoogle(context as Activity)
+                    var curContext: Context? = context
+                    var hostActivity: Activity? = null
+                    while (curContext is ContextWrapper) {
+                        if (curContext is Activity) {
+                            hostActivity = curContext
+                            break
+                        }
+                        curContext = curContext.baseContext
+                    }
+                    if (hostActivity == null && curContext is Activity) {
+                        hostActivity = curContext
+                    }
+                    hostActivity?.let { act ->
+                        scope.launch {
+                            viewModel.signInWithGoogle(act)
+                        }
                     }
                 },
                 onCreateRoom = { target ->
