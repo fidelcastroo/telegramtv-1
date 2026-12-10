@@ -1,0 +1,8 @@
+{
+  "name": "Telegram TV+",
+  "description": "Film, dizi ve video arşivinizi tek bir yerde toplayan, eklenti ve bulut destekli sinematik oynatıcı.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,263 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidSyncBundle(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'profilesJson', 'progressJson', 'archiveJson', 'prefsJson', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'profilesJson', 'progressJson', 'archiveJson', 'prefsJson', 'updatedAt'
+        ]) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        data.profilesJson is string && data.profilesJson.size() <= 300000 &&
+        data.progressJson is string && data.progressJson.size() <= 300000 &&
+        data.archiveJson is string && data.archiveJson.size() <= 300000 &&
+        data.prefsJson is string && data.prefsJson.size() <= 100000 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    function isValidSectionPayload(data, userId) {
+      return data.keys().hasAll(['ownerUid', 'payloadJson', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'payloadJson', 'updatedAt']) &&
+        data.ownerUid is string &&
+        data.ownerUid == userId &&
+        data.payloadJson is string &&
+        data.payloadJson.size() <= 300000 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    function isValidStremioAddon(data, userId, addonId) {
+      return data.keys().hasAll([
+          'ownerUid', 'id', 'manifestUrl', 'baseUrl', 'name',
+          'version', 'description', 'logo', 'isEnabled', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'id', 'manifestUrl', 'baseUrl', 'name',
+          'version', 'description', 'logo', 'isEnabled', 'updatedAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == userId &&
+        data.id is string && data.id == addonId &&
+        data.id.size() >= 1 && data.id.size() <= 160 &&
+        data.manifestUrl is string && data.manifestUrl.size() >= 1 && data.manifestUrl.size() <= 2048 &&
+        data.baseUrl is string && data.baseUrl.size() >= 1 && data.baseUrl.size() <= 2048 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        data.version is string && data.version.size() >= 1 && data.version.size() <= 64 &&
+        data.description is string && data.description.size() <= 2000 &&
+        data.logo is string && data.logo.size() <= 2048 &&
+        data.isEnabled is bool &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    function isValidWatchPartyCreate(data, roomCode) {
+      return data.keys().hasAll([
+          'roomCode', 'hostUid', 'hostName', 'mediaId', 'mediaTitle',
+          'streamUrl', 'isPlaying', 'positionMs', 'playbackSpeed',
+          'memberUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'roomCode', 'hostUid', 'hostName', 'mediaId', 'mediaTitle',
+          'streamUrl', 'isPlaying', 'positionMs', 'playbackSpeed',
+          'memberUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.roomCode is string && data.roomCode == roomCode &&
+        data.roomCode.size() >= 4 && data.roomCode.size() <= 24 &&
+        data.hostUid is string && data.hostUid == request.auth.uid &&
+        data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 64 &&
+        data.mediaId is string && data.mediaId.size() >= 1 && data.mediaId.size() <= 256 &&
+        data.mediaTitle is string && data.mediaTitle.size() >= 1 && data.mediaTitle.size() <= 256 &&
+        data.streamUrl is string && data.streamUrl.size() <= 2048 &&
+        data.isPlaying is bool &&
+        (data.positionMs is int || data.positionMs is float) && data.positionMs >= 0 &&
+        (data.playbackSpeed is int || data.playbackSpeed is float) && data.playbackSpeed >= 0.25 && data.playbackSpeed <= 3.0 &&
+        data.memberUids is list &&
+        data.memberUids.size() >= 1 &&
+        data.memberUids.size() <= 50 &&
+        request.auth.uid in data.memberUids &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWatchPartyUpdate(data, prev, roomCode) {
+      let isHost = prev.hostUid == request.auth.uid;
+      let isMember = request.auth.uid in prev.memberUids;
+      let isJoiningSelf = !(request.auth.uid in prev.memberUids) &&
+        (request.auth.uid in data.memberUids) &&
+        data.memberUids.hasAll(prev.memberUids) &&
+        data.memberUids.size() <= prev.memberUids.size() + 1 &&
+        data.isPlaying == prev.isPlaying &&
+        data.positionMs == prev.positionMs &&
+        data.playbackSpeed == prev.playbackSpeed &&
+        data.streamUrl == prev.streamUrl;
+      let isLeavingSelf = isMember && !isHost &&
+        !(request.auth.uid in data.memberUids) &&
+        prev.memberUids.hasAll(data.memberUids) &&
+        data.memberUids.size() + 1 == prev.memberUids.size() &&
+        data.isPlaying == prev.isPlaying &&
+        data.positionMs == prev.positionMs &&
+        data.playbackSpeed == prev.playbackSpeed &&
+        data.streamUrl == prev.streamUrl;
+
+      return data.keys().hasAll([
+          'roomCode', 'hostUid', 'hostName', 'mediaId', 'mediaTitle',
+          'streamUrl', 'isPlaying', 'positionMs', 'playbackSpeed',
+          'memberUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'roomCode', 'hostUid', 'hostName', 'mediaId', 'mediaTitle',
+          'streamUrl', 'isPlaying', 'positionMs', 'playbackSpeed',
+          'memberUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.roomCode == prev.roomCode &&
+        data.roomCode == roomCode &&
+        data.hostUid == prev.hostUid &&
+        data.hostName == prev.hostName &&
+        data.mediaId == prev.mediaId &&
+        data.mediaTitle == prev.mediaTitle &&
+        data.createdAt == prev.createdAt &&
+        data.streamUrl is string && data.streamUrl.size() <= 2048 &&
+        data.isPlaying is bool &&
+        (data.positionMs is int || data.positionMs is float) && data.positionMs >= 0 &&
+        (data.playbackSpeed is int || data.playbackSpeed is float) && data.playbackSpeed >= 0.25 && data.playbackSpeed <= 3.0 &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 50 &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time &&
+        (isHost || isJoiningSelf || isLeavingSelf);
+    }
+
+    function isRoomMember(roomCode) {
+      let partyPath = /databases/$(database)/documents/watch_parties/$(roomCode);
+      return exists(partyPath) && (
+        get(partyPath).data.hostUid == request.auth.uid ||
+        (request.auth.uid in get(partyPath).data.memberUids)
+      );
+    }
+
+    function isValidWatchPartyMessage(data) {
+      return data.keys().hasAll(['senderUid', 'senderName', 'text', 'isReaction', 'createdAt']) &&
+        data.keys().hasOnly(['senderUid', 'senderName', 'text', 'isReaction', 'createdAt']) &&
+        data.senderUid is string && data.senderUid == request.auth.uid &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 64 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 240 &&
+        data.isReaction is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'githubToken', 'githubOwner', 'repoName',
+          'isRepoPrivate', 'lastShareAtMs', 'activeLinkJson', 'historyJson', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'githubToken', 'githubOwner', 'repoName',
+          'isRepoPrivate', 'lastShareAtMs', 'activeLinkJson', 'historyJson', 'updatedAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == userId &&
+        data.githubToken is string && data.githubToken.size() <= 512 &&
+        data.githubOwner is string && data.githubOwner.size() <= 128 &&
+        data.repoName is string && data.repoName.size() <= 128 &&
+        data.isRepoPrivate is bool &&
+        data.lastShareAtMs is int && data.lastShareAtMs >= 0 &&
+        data.activeLinkJson is string && data.activeLinkJson.size() <= 16000 &&
+        data.historyJson is string && data.historyJson.size() <= 250000 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    function isValidUserCloudFile(data, userId, fileId) {
+      return data.keys().hasAll([
+          'ownerUid', 'fileId', 'fileName', 'safeFileName', 'mimeType',
+          'folderPath', 'parentFolderId', 'totalSize', 'sourceType',
+          'directUrl', 'releaseId', 'tagName', 'directCreatedAtMs', 'directExpiresAtMs', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'fileId', 'fileName', 'safeFileName', 'mimeType',
+          'folderPath', 'parentFolderId', 'totalSize', 'sourceType',
+          'directUrl', 'releaseId', 'tagName', 'directCreatedAtMs', 'directExpiresAtMs', 'updatedAt'
+        ]) &&
+        data.ownerUid is string && data.ownerUid == userId &&
+        data.fileId is string && data.fileId == fileId &&
+        data.fileId.size() >= 1 && data.fileId.size() <= 160 &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 300 &&
+        data.safeFileName is string && data.safeFileName.size() >= 1 && data.safeFileName.size() <= 300 &&
+        data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 160 &&
+        data.folderPath is string && data.folderPath.size() >= 1 && data.folderPath.size() <= 512 &&
+        data.parentFolderId is string && data.parentFolderId.size() >= 1 && data.parentFolderId.size() <= 160 &&
+        data.totalSize is int && data.totalSize >= 0 &&
+        data.sourceType in ['GITHUB_DIRECT', 'TELEGRAM_CLOUD'] &&
+        data.directUrl is string && data.directUrl.size() <= 2048 &&
+        data.releaseId is int && data.releaseId >= 0 &&
+        data.tagName is string && data.tagName.size() <= 128 &&
+        data.directCreatedAtMs is int && data.directCreatedAtMs >= 0 &&
+        data.directExpiresAtMs is int && data.directExpiresAtMs >= 0 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidUserProfile(incoming(), userId);
+      allow delete: if isOwner(userId);
+    }
+
+    match /users/{userId}/stremio_addons/{addonId} {
+      allow get, list: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidStremioAddon(incoming(), userId, addonId);
+      allow delete: if isOwner(userId);
+    }
+
+    match /users/{userId}/files/{fileId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && isValidUserCloudFile(incoming(), userId, fileId);
+      allow delete: if isOwner(userId);
+    }
+
+    match /users/{userId}/sync/{docId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId) && (
+        (docId == 'state' && isValidSyncBundle(incoming(), userId)) ||
+        ((docId in ['library', 'addons', 'telegram']) && isValidSectionPayload(incoming(), userId))
+      );
+      allow delete: if isOwner(userId);
+    }
+
+    match /watch_parties/{roomCode} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn() && (existing().hostUid == request.auth.uid || (request.auth.uid in existing().memberUids));
+      allow create: if isSignedIn() && isValidWatchPartyCreate(incoming(), roomCode);
+      allow update: if isSignedIn() && isValidWatchPartyUpdate(incoming(), existing(), roomCode);
+      allow delete: if isSignedIn() && existing().hostUid == request.auth.uid;
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn() && isRoomMember(roomCode);
+        allow create: if isSignedIn() && isRoomMember(roomCode) && isValidWatchPartyMessage(incoming());
+        allow update: if false;
+        allow delete: if isSignedIn() && existing().senderUid == request.auth.uid;
+      }
+    }
+  }
+}

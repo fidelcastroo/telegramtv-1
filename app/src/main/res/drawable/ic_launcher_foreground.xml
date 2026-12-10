@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Bold Metallic "T" inside 66dp safe zone -->
+    <path android:pathData="M24,35.5 L43.5,35.5 L43.5,41 L36.6,41 L36.6,61.5 L30.9,61.5 L30.9,41 L24,41 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="33.75"
+                android:endY="61.5"
+                android:startX="33.75"
+                android:startY="35.5"
+                android:type="linear">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFE4E9F2" android:offset="0.55" />
+                <item android:color="#FFB8C3D4" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Bold Metallic "V" -->
+    <path android:pathData="M44.5,35.5 L50.7,35.5 L55.8,53.2 L60.9,35.5 L67.1,35.5 L58.7,61.5 L52.9,61.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="55.8"
+                android:endY="61.5"
+                android:startX="55.8"
+                android:startY="35.5"
+                android:type="linear">
+                <item android:color="#FFFFFFFF" android:offset="0.0" />
+                <item android:color="#FFE4E9F2" android:offset="0.55" />
+                <item android:color="#FFB8C3D4" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Bright Telegram Blue "+" -->
+    <path android:pathData="M74.5,39.5 L78.8,39.5 L78.8,45.8 L85,45.8 L85,50.1 L78.8,50.1 L78.8,56.5 L74.5,56.5 L74.5,50.1 L68.3,50.1 L68.3,45.8 L74.5,45.8 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="76.65"
+                android:endY="56.5"
+                android:startX="76.65"
+                android:startY="39.5"
+                android:type="linear">
+                <item android:color="#FF5AC8FA" android:offset="0.0" />
+                <item android:color="#FF2997FF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Dark Progress Bar Track -->
+    <path
+        android:fillColor="#FF252B36"
+        android:pathData="M28,69.5 L80,69.5 A2.2,2.2 0 0,1 80,73.9 L28,73.9 A2.2,2.2 0 0,1 28,69.5 Z" />
+
+    <!-- Cyan-to-Blue Filled Progress Bar -->
+    <path android:pathData="M28,69.5 L62,69.5 A2.2,2.2 0 0,1 62,73.9 L28,73.9 A2.2,2.2 0 0,1 28,69.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="63"
+                android:endY="71.7"
+                android:startX="28"
+                android:startY="71.7"
+                android:type="linear">
+                <item android:color="#FF5AC8FA" android:offset="0.0" />
+                <item android:color="#FF2997FF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Glowing White Circle Thumb -->
+    <path
+        android:fillColor="#445AC8FA"
+        android:pathData="M62,71.7 m-5.2,0 a5.2,5.2 0,1 1,10.4 0 a5.2,5.2 0,1 1,-10.4 0" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M62,71.7 m-3.6,0 a3.6,3.6 0,1 1,7.2 0 a3.6,3.6 0,1 1,-7.2 0" />
+</vector>

@@ -1,0 +1,94 @@
+{
+  "databaseId": "ai-studio-android-telegram-0b2b2ee1-6d1f-4098-845d-f6b34844b85e",
+  "projectId": "project-82fb2861-131b-4867-882",
+  "collections": {
+    "users": {
+      "description": "Private per-user profile settings including Direct Share GitHub configuration and share state.",
+      "fields": {
+        "ownerUid": { "type": "string", "required": true },
+        "githubToken": { "type": "string", "required": true },
+        "githubOwner": { "type": "string", "required": true },
+        "repoName": { "type": "string", "required": true },
+        "isRepoPrivate": { "type": "boolean", "required": true },
+        "lastShareAtMs": { "type": "number", "required": true },
+        "activeLinkJson": { "type": "string", "required": true },
+        "historyJson": { "type": "string", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "users/{userId}/stremio_addons": {
+      "description": "Per-user Stremio HTTP addon manifest configurations synchronized across devices.",
+      "fields": {
+        "ownerUid": { "type": "string", "required": true },
+        "id": { "type": "string", "required": true },
+        "manifestUrl": { "type": "string", "required": true },
+        "baseUrl": { "type": "string", "required": true },
+        "name": { "type": "string", "required": true },
+        "version": { "type": "string", "required": true },
+        "description": { "type": "string", "required": true },
+        "logo": { "type": "string", "required": true },
+        "isEnabled": { "type": "boolean", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "users/{userId}/sync": {
+      "description": "Per-user cloud backup documents: 'state' (profiles, PINs, watch progress, archive, prefs) and 'library', 'addons', 'telegram' (payloadJson sections).",
+      "fields": {
+        "ownerUid": { "type": "string", "required": true },
+        "profilesJson": { "type": "string", "required": false },
+        "progressJson": { "type": "string", "required": false },
+        "archiveJson": { "type": "string", "required": false },
+        "prefsJson": { "type": "string", "required": false },
+        "payloadJson": { "type": "string", "required": false },
+        "updatedAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "users/{userId}/files": {
+      "description": "Per-user TG TV+ cloud file index and linked 24-hour GitHub Direct Download Link metadata.",
+      "fields": {
+        "ownerUid": { "type": "string", "required": true },
+        "fileId": { "type": "string", "required": true },
+        "fileName": { "type": "string", "required": true },
+        "safeFileName": { "type": "string", "required": true },
+        "mimeType": { "type": "string", "required": true },
+        "folderPath": { "type": "string", "required": true },
+        "parentFolderId": { "type": "string", "required": true },
+        "totalSize": { "type": "number", "required": true },
+        "sourceType": { "type": "string", "required": true },
+        "directUrl": { "type": "string", "required": true },
+        "releaseId": { "type": "number", "required": true },
+        "tagName": { "type": "string", "required": true },
+        "directCreatedAtMs": { "type": "number", "required": true },
+        "directExpiresAtMs": { "type": "number", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "watch_parties": {
+      "description": "Shared Watch Party rooms for synchronized playback and viewer presence.",
+      "fields": {
+        "roomCode": { "type": "string", "required": true },
+        "hostUid": { "type": "string", "required": true },
+        "hostName": { "type": "string", "required": true },
+        "mediaId": { "type": "string", "required": true },
+        "mediaTitle": { "type": "string", "required": true },
+        "streamUrl": { "type": "string", "required": true },
+        "isPlaying": { "type": "boolean", "required": true },
+        "positionMs": { "type": "number", "required": true },
+        "playbackSpeed": { "type": "number", "required": true },
+        "memberUids": { "type": "array", "required": true },
+        "createdAt": { "type": "timestamp", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "watch_parties/{roomCode}/messages": {
+      "description": "Live reactions and chat bubbles inside a Watch Party room.",
+      "fields": {
+        "senderUid": { "type": "string", "required": true },
+        "senderName": { "type": "string", "required": true },
+        "text": { "type": "string", "required": true },
+        "isReaction": { "type": "boolean", "required": true },
+        "createdAt": { "type": "timestamp", "required": true }
+      }
+    }
+  }
+}

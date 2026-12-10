@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path
+        name="telegram_tv_preview_cache"
+        path="." />
+    <files-path
+        name="offline_vault"
+        path="offline_vault/" />
+    <external-files-path
+        name="telegram_tv_external_files"
+        path="." />
+    <external-path
+        name="public_downloads_telegram_tv"
+        path="Download/TelegramTV/" />
+    <external-path
+        name="public_movies_telegram_tv"
+        path="Movies/TelegramTV/" />
+</paths>

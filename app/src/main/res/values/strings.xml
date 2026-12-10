@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Telegram TV+</string>
+    <string name="share_to_telegram_label">Telegram TV+\'a Yükle</string>
+
+    <string name="nav_home">Ana Sayfa</string>
+    <string name="nav_movies">Filmler</string>
+    <string name="nav_courses">Kurslar</string>
+    <string name="nav_settings">Ayarlar</string>
+
+    <string name="action_upload">Yükle</string>
+    <string name="action_download">İndir</string>
+    <string name="action_pause">Duraklat</string>
+    <string name="action_resume">Devam Et</string>
+    <string name="action_cancel">İptal Et</string>
+    <string name="action_retry">Tekrar Dene</string>
+    <string name="action_create_folder">Yeni Klasör</string>
+
+    <string name="notification_channel_name">Telegram TV Aktarımları</string>
+    <string name="notification_channel_desc">Arka planda kesintisiz Telegram bulut yükleme ve indirme ilerlemesi</string>
+    <string name="notification_completed_title">Aktarım Tamamlandı</string>
+</resources>

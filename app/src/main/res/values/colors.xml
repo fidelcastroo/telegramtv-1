@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="amoled_black">#FF000000</color>
+    <color name="amoled_surface">#FF14161B</color>
+    <color name="amoled_surface_elevated">#FF1C1F26</color>
+    <color name="telegram_blue">#FF1D9BF0</color>
+    <color name="telegram_cyan">#FF2997FF</color>
+    <color name="telegram_emerald">#FF22C55E</color>
+    <color name="telegram_amber">#FFFFC400</color>
+    <color name="telegram_red">#FFFF5C6C</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>
