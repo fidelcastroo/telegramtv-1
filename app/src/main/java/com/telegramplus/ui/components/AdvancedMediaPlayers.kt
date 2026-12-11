@@ -1801,6 +1801,7 @@ fun MovieCinemaPlayerOverlay(
             if (isTrimmedEp) {
                 VirtualEpisodeWindow(
                     episodeId = ep.id,
+                    title = ep.title,
                     startMs = 0L,
                     endMs = (ep.endMs - ep.startMs).coerceAtLeast(1L)
                 )
@@ -2031,6 +2032,7 @@ fun MovieCinemaPlayerOverlay(
                 val nextWindow = if (session.isLocalTrimmedEpisode) {
                     VirtualEpisodeWindow(
                         episodeId = nextEp.id,
+                        title = nextEp.title,
                         startMs = 0L,
                         endMs = (nextEp.endMs - nextEp.startMs).coerceAtLeast(1L)
                     )
