@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
 import androidx.media3.common.AudioAttributes
@@ -36,6 +37,7 @@ import com.telegramplus.data.local.AudioEnhancementMode
 import com.telegramplus.data.local.CourseEntity
 import com.telegramplus.data.local.CourseLessonEntity
 import com.telegramplus.media.CinematicAudioEngine
+import com.telegramplus.media.DriveMediaCache
 import com.telegramplus.media.Media3PlayerFactory
 import com.telegramplus.util.MimeTypeResolver
 import com.google.common.collect.ImmutableList
@@ -240,7 +242,8 @@ class CourseAudioPlaybackService : MediaSessionService() {
         private data class ResolvedAudioSource(
             val uri: Uri,
             val fileName: String,
-            val mimeType: String
+            val mimeType: String,
+            val isRemoteTelegramStream: Boolean
         )
 
         private suspend fun resolvePlayableUri(app: TelegramTvApplication, lesson: CourseLessonEntity): ResolvedAudioSource {
@@ -258,7 +261,7 @@ class CourseAudioPlaybackService : MediaSessionService() {
                             localFilePath = cachedVault.localFilePath,
                             keyBytes = app.container.offlineVaultManager.getOrCreateMasterKey()
                         )
-                        return ResolvedAudioSource(Uri.parse(vaultUrl), cachedVault.fileName, resolvedMime)
+                        return ResolvedAudioSource(Uri.parse(vaultUrl), cachedVault.fileName, resolvedMime, isRemoteTelegramStream = false)
                     }
                     app.container.tdLibManager.awaitReadyIfConfigured(8_000L)
                     val tgEntry = app.container.telegramVfsRepository.getFileWithChunks(lesson.driveFileId)?.first
@@ -271,12 +274,12 @@ class CourseAudioPlaybackService : MediaSessionService() {
                         mimeType = resolvedMime,
                         fileSize = tgEntry?.totalSize ?: 0L
                     )
-                    ResolvedAudioSource(Uri.parse(proxyUrl), resolvedName, resolvedMime)
+                    ResolvedAudioSource(Uri.parse(proxyUrl), resolvedName, resolvedMime, isRemoteTelegramStream = true)
                 }
                 else -> {
                     val localStr = lesson.localUri.orEmpty()
                     val resolvedMime = MimeTypeResolver.resolve(lesson.title, lesson.mimeType)
-                    ResolvedAudioSource(Uri.parse(localStr), lesson.title, resolvedMime)
+                    ResolvedAudioSource(Uri.parse(localStr), lesson.title, resolvedMime, isRemoteTelegramStream = false)
                 }
             }
         }
@@ -298,6 +301,8 @@ class CourseAudioPlaybackService : MediaSessionService() {
     private var activeCourseIdTracked: String? = null
     private var completionFiredForLessonId: String? = null
     private var audioRecoveryAttempts: Int = 0
+    @Volatile
+    private var activeAudioIsRemoteStream: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -354,6 +359,22 @@ class CourseAudioPlaybackService : MediaSessionService() {
                 super.play()
             }
 
+            override fun seekTo(positionMs: Long) {
+                completionFiredForLessonId = null
+                audioRecoveryAttempts = 0
+                super.seekTo(positionMs)
+                persistCurrentPosition(exo)
+                syncCurrentItemState(exo)
+            }
+
+            override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+                completionFiredForLessonId = null
+                audioRecoveryAttempts = 0
+                super.seekTo(mediaItemIndex, positionMs)
+                persistCurrentPosition(exo)
+                syncCurrentItemState(exo)
+            }
+
             override fun seekToNext() = handleManualNext()
             override fun seekToNextMediaItem() = handleManualNext()
 
@@ -367,6 +388,18 @@ class CourseAudioPlaybackService : MediaSessionService() {
                     audioRecoveryAttempts = 0
                 }
                 if (playbackState == Player.STATE_ENDED) {
+                    val currentLesson = playlistLessons.getOrNull(currentLessonIdx)
+                    val knownDur = exo.duration.takeIf { it > 0L } ?: (currentLesson?.durationMs ?: 0L)
+                    val curPos = exo.currentPosition.coerceAtLeast(0L)
+                    if (activeAudioIsRemoteStream &&
+                        knownDur > 30_000L &&
+                        curPos < knownDur - 15_000L &&
+                        audioRecoveryAttempts < Media3PlayerFactory.MAX_AUTO_RECOVER_ATTEMPTS &&
+                        currentLesson != null
+                    ) {
+                        recoverInterruptedAudioStream(app, exo, currentLesson, curPos)
+                        return
+                    }
                     handlePlaybackEnded(app, exo)
                     return
                 }
@@ -388,22 +421,7 @@ class CourseAudioPlaybackService : MediaSessionService() {
                 app.container.logStore.add("COURSE_AUDIO", "Ses oynatma hatası: ${error.message}")
                 val targetLesson = playlistLessons.getOrNull(currentLessonIdx)
                 if (audioRecoveryAttempts < Media3PlayerFactory.MAX_AUTO_RECOVER_ATTEMPTS && targetLesson != null) {
-                    audioRecoveryAttempts++
-                    val resumeMs = exo.currentPosition.coerceAtLeast(0L)
-                    serviceScope.launch {
-                        delay(1_000L * audioRecoveryAttempts)
-                        runCatching {
-                            val refreshedSource = resolvePlayableUri(app, targetLesson)
-                            val updatedItem = exo.currentMediaItem?.buildUpon()?.setUri(refreshedSource.uri)?.build()
-                            if (updatedItem != null) {
-                                exo.setMediaItem(updatedItem, resumeMs)
-                            } else {
-                                exo.seekTo(resumeMs)
-                            }
-                            exo.prepare()
-                            exo.playWhenReady = true
-                        }
-                    }
+                    recoverInterruptedAudioStream(app, exo, targetLesson, exo.currentPosition.coerceAtLeast(0L))
                 }
             }
         })
@@ -563,6 +581,8 @@ class CourseAudioPlaybackService : MediaSessionService() {
         }
 
         val resolvedSource = resolvePlayableUri(app, targetLesson)
+        activeAudioIsRemoteStream = resolvedSource.isRemoteTelegramStream
+        audioRecoveryAttempts = 0
         val extras = Bundle().apply {
             putString(EXTRA_COURSE_ID, course.id)
             putString(EXTRA_LESSON_ID, targetLesson.id)
@@ -594,6 +614,38 @@ class CourseAudioPlaybackService : MediaSessionService() {
         exo.prepare()
         exo.playWhenReady = true
         syncCurrentItemState(exo)
+    }
+
+    private fun recoverInterruptedAudioStream(
+        app: TelegramTvApplication,
+        exo: ExoPlayer,
+        targetLesson: CourseLessonEntity,
+        resumeMs: Long
+    ) {
+        audioRecoveryAttempts++
+        val oldUrl = exo.currentMediaItem?.localConfiguration?.uri?.toString()
+        DriveMediaCache.invalidateStreamCache(this, oldUrl)
+        app.container.streamProxyServer.invalidateStreamByUrl(oldUrl)
+        targetLesson.driveFileId?.let { app.container.streamProxyServer.invalidateStreamCache(it) }
+        app.container.logStore.add(
+            "COURSE_AUDIO",
+            "Ses akışı kesildi/erken bitti, önbellek temizlenip kaldığı yerden yenileniyor ($audioRecoveryAttempts/${Media3PlayerFactory.MAX_AUTO_RECOVER_ATTEMPTS}, pos=${resumeMs}ms)"
+        )
+        serviceScope.launch {
+            delay(800L * audioRecoveryAttempts)
+            runCatching {
+                val refreshedSource = resolvePlayableUri(app, targetLesson)
+                activeAudioIsRemoteStream = refreshedSource.isRemoteTelegramStream
+                val updatedItem = exo.currentMediaItem?.buildUpon()?.setUri(refreshedSource.uri)?.build()
+                if (updatedItem != null) {
+                    exo.setMediaItem(updatedItem, resumeMs)
+                } else {
+                    exo.seekTo(resumeMs)
+                }
+                exo.prepare()
+                exo.playWhenReady = true
+            }
+        }
     }
 
     private fun handleManualNext() {
@@ -640,6 +692,7 @@ class CourseAudioPlaybackService : MediaSessionService() {
 
         if (finishedId != null && completionFiredForLessonId != finishedId) {
             completionFiredForLessonId = finishedId
+            val sourceDriveId = currentLesson?.driveFileId
             serviceScope.launch {
                 val banner = withContext(Dispatchers.IO) {
                     if (finalDur > 0L) {
@@ -649,6 +702,12 @@ class CourseAudioPlaybackService : MediaSessionService() {
                 }
                 if (banner != null) {
                     app.container.courseCompletionEvents.tryEmit(banner)
+                }
+                if (!sourceDriveId.isNullOrBlank() && app.container.settingsStore.current().autoDeleteCompletedDownloads) {
+                    val deleted = app.container.offlineVaultManager.deleteCachedMediaBySourceIds(listOf(sourceDriveId))
+                    if (deleted.isNotEmpty()) {
+                        app.container.autoDeleteToastEvents.tryEmit("Dinlenen indirilen içerik otomatik olarak silindi")
+                    }
                 }
                 activeCourseIdTracked?.let { cId ->
                     val refreshed = withContext(Dispatchers.IO) {
@@ -665,30 +724,55 @@ class CourseAudioPlaybackService : MediaSessionService() {
     private fun startStudyTimeTracker(app: TelegramTvApplication, exo: ExoPlayer) {
         studyTickerJob?.cancel()
         studyTickerJob = serviceScope.launch {
-            var halfSecondTick = 0
+            var lastPlayingElapsedMs = 0L
+            var accumulatedPlayingMs = 0L
+            var lastPersistElapsedMs = SystemClock.elapsedRealtime()
             while (isActive) {
-                delay(500L)
+                delay(350L)
+                val nowElapsed = SystemClock.elapsedRealtime()
                 val currentLesson = playlistLessons.getOrNull(currentLessonIdx)
                 val dur = exo.duration.takeIf { it > 0L } ?: (currentLesson?.durationMs ?: 0L)
                 val pos = exo.currentPosition.coerceAtLeast(0L)
-                val reachedEnd = exo.playbackState == Player.STATE_ENDED ||
+                val prematureRemoteEof = activeAudioIsRemoteStream &&
+                    dur > 30_000L &&
+                    pos < dur - 15_000L &&
+                    exo.playbackState == Player.STATE_ENDED
+                if (prematureRemoteEof &&
+                    audioRecoveryAttempts < Media3PlayerFactory.MAX_AUTO_RECOVER_ATTEMPTS &&
+                    currentLesson != null
+                ) {
+                    lastPlayingElapsedMs = 0L
+                    recoverInterruptedAudioStream(app, exo, currentLesson, pos)
+                    continue
+                }
+                val reachedEnd = (exo.playbackState == Player.STATE_ENDED && !prematureRemoteEof) ||
                     (dur > 1_000L && pos >= dur && (exo.isPlaying || exo.playWhenReady || completionFiredForLessonId != (exo.currentMediaItem?.mediaId ?: activeLessonIdTracked)))
                 if (reachedEnd) {
+                    lastPlayingElapsedMs = 0L
                     handlePlaybackEnded(app, exo)
                     continue
                 }
-                if (exo.isPlaying) {
-                    halfSecondTick++
-                    if (halfSecondTick % 2 == 0) {
-                        val lessonId = exo.currentMediaItem?.mediaId ?: activeLessonIdTracked
-                        // Completed lessons are NEVER double-counted into CourseStats on rewatch
-                        withContext(Dispatchers.IO) {
-                            app.container.courseRepository.recordCourseStudySecondsForLesson(lessonId, 1L)
-                        }
-                        if (halfSecondTick % 6 == 0) {
-                            persistCurrentPosition(exo)
+                if (exo.isPlaying && exo.playbackState == Player.STATE_READY) {
+                    if (lastPlayingElapsedMs > 0L) {
+                        val deltaMs = (nowElapsed - lastPlayingElapsedMs).coerceIn(0L, 2_000L)
+                        accumulatedPlayingMs += deltaMs
+                        val wholeSeconds = accumulatedPlayingMs / 1_000L
+                        if (wholeSeconds > 0L) {
+                            accumulatedPlayingMs %= 1_000L
+                            val lessonId = exo.currentMediaItem?.mediaId ?: activeLessonIdTracked
+                            // Completed lessons are NEVER double-counted into CourseStats on rewatch
+                            withContext(Dispatchers.IO) {
+                                app.container.courseRepository.recordCourseStudySecondsForLesson(lessonId, wholeSeconds)
+                            }
                         }
                     }
+                    lastPlayingElapsedMs = nowElapsed
+                    if (nowElapsed - lastPersistElapsedMs >= 3_000L) {
+                        lastPersistElapsedMs = nowElapsed
+                        persistCurrentPosition(exo)
+                    }
+                } else {
+                    lastPlayingElapsedMs = 0L
                 }
                 syncCurrentItemState(exo)
             }

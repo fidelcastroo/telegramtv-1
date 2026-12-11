@@ -10,48 +10,25 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
-import java.util.concurrent.atomic.AtomicReference
 
-enum class SharpnessMode(val level: Int, val label: String, val strength: Float) {
-    OFF(0, "Kapalı", 0.0f),
-    BALANCED(1, "Dengeli", 0.90f),
-    HIGH(2, "Yüksek Netlik", 1.75f);
-
-    companion object {
-        fun fromLevel(level: Int): SharpnessMode =
-            entries.firstOrNull { it.level == level } ?: OFF
-    }
-}
-
-// Real-time OpenGL ES Contrast Adaptive Sharpening (CAS) + Bounded Unsharp Masking + De-banding
-// implemented as a persistent live-updatable Media3 GlEffect / BaseGlShaderProgram pipeline.
-// Keeps a single ExoPlayer & EGLSurface alive when toggling modes so playback never freezes or crashes.
+/**
+ * Always-on 4K Contrast-Adaptive Sharpening (CAS) + AMOLED Pure Black (#000000) Preservation
+ * implemented as a lightweight Media3 GlEffect / BaseGlShaderProgram pipeline.
+ * Runs automatically on all video players with zero user configuration and graceful GPU fallback.
+ */
 @OptIn(UnstableApi::class)
-class CinematicSharpenEffect(
-    initialMode: SharpnessMode = SharpnessMode.OFF
-) : GlEffect {
+class CinematicSharpenEffect : GlEffect {
 
-    private val modeRef = AtomicReference(initialMode)
-
-    fun setMode(mode: SharpnessMode) {
-        modeRef.set(mode)
-    }
-
-    fun getMode(): SharpnessMode = modeRef.get()
-
-    // Always attach the lightweight shader program once at player creation so live switches
-    // between OFF / BALANCED / HIGH take effect on the very next frame with zero surface rebuild.
     override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean = false
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
-        return CinematicSharpenShaderProgram(useHdr = useHdr, modeRef = modeRef)
+        return CinematicSharpenShaderProgram(useHdr = useHdr)
     }
 }
 
 @OptIn(UnstableApi::class)
 private class CinematicSharpenShaderProgram(
-    useHdr: Boolean,
-    private val modeRef: AtomicReference<SharpnessMode>
+    useHdr: Boolean
 ) : BaseGlShaderProgram(useHdr, /* texturePoolCapacity = */ 1) {
 
     private var glProgram: GlProgram? = null
@@ -85,17 +62,21 @@ private class CinematicSharpenShaderProgram(
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         val program = glProgram ?: return
-        val strength = modeRef.get().strength
-        program.use()
-        program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
-        program.setFloatsUniform(
-            "uTexelSize",
-            floatArrayOf(1.0f / widthPx.toFloat(), 1.0f / heightPx.toFloat())
-        )
-        program.setFloatUniform("uSharpness", strength)
-        program.bindAttributesAndUniforms()
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-        GlUtil.checkGlError()
+        try {
+            program.use()
+            program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+            program.setFloatsUniform(
+                "uTexelSize",
+                floatArrayOf(1.0f / widthPx.toFloat(), 1.0f / heightPx.toFloat())
+            )
+            program.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            GlUtil.checkGlError()
+        } catch (_: Throwable) {
+            shaderFailed = true
+            runCatching { glProgram?.delete() }
+            glProgram = null
+        }
     }
 
     override fun release() {
@@ -105,6 +86,8 @@ private class CinematicSharpenShaderProgram(
     }
 
     companion object {
+        private const val DEFAULT_CAS_STRENGTH = 1.15f
+
         private const val VERTEX_SHADER = """
             attribute vec4 aFramePosition;
             uniform mat4 uTransformationMatrix;
@@ -117,7 +100,7 @@ private class CinematicSharpenShaderProgram(
             }
         """
 
-        // Contrast Adaptive Sharpening (CAS) + Soft De-banding + Local-Range Clamped Unsharp Masking
+        // 4K Contrast-Adaptive Sharpening (CAS) + AMOLED True-Black (#000000) Shadow Toe + Micro-Dither
         private const val FRAGMENT_SHADER = """
             #ifdef GL_FRAGMENT_PRECISION_HIGH
             precision highp float;
@@ -126,7 +109,6 @@ private class CinematicSharpenShaderProgram(
             #endif
             uniform sampler2D uTexSampler;
             uniform vec2 uTexelSize;
-            uniform float uSharpness;
             varying vec2 vTexSamplingCoord;
 
             float luma(vec3 c) {
@@ -142,8 +124,11 @@ private class CinematicSharpenShaderProgram(
             void main() {
                 vec2 uv = clamp(vTexSamplingCoord, vec2(0.0), vec2(1.0));
                 vec3 c = texture2D(uTexSampler, uv).rgb;
-                if (uSharpness <= 0.001) {
-                    gl_FragColor = vec4(c, 1.0);
+                float centerLuma = luma(c);
+
+                // Preserve true AMOLED #000000 black pixels (letterbox bars & deep shadows)
+                if (centerLuma <= 0.004) {
+                    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
                     return;
                 }
 
@@ -167,7 +152,7 @@ private class CinematicSharpenShaderProgram(
                 vec3 minEnv = 0.5 * (minCard + minDiag);
                 vec3 maxEnv = 0.5 * (maxCard + maxDiag);
 
-                // CAS adaptive contrast-aware filter weight
+                // 4K CAS contrast-aware adaptive filter weight
                 float lMin = clamp(luma(minEnv), 0.0, 1.0);
                 float lMax = clamp(luma(maxEnv), 0.0, 1.0);
                 float amp = clamp(min(lMin, 1.0 - lMax) / max(lMax, 0.004), 0.0, 1.0);
@@ -177,19 +162,25 @@ private class CinematicSharpenShaderProgram(
                 vec3 blur = (c * 4.0 + (n + s + w + e) * 2.0 + (nw + ne + sw + se)) / 16.0;
                 vec3 detail = c - blur;
 
-                // Suppress high-frequency mosquito noise while amplifying true edge detail
-                float detailEnergy = abs(luma(c) - luma(blur));
+                // Suppress compression mosquito noise while preserving crisp 4K detail
+                float detailEnergy = abs(centerLuma - luma(blur));
                 float noiseGate = smoothstep(0.003, 0.018, detailEnergy);
 
-                // Combine CAS weight + detail clarity with subtle micro-contrast envelope
-                vec3 sharpened = c + detail * (uSharpness * mix(0.65, 1.85, amp) * noiseGate);
-                vec3 margin = vec3(0.025 * uSharpness);
+                float strength = $DEFAULT_CAS_STRENGTH;
+                vec3 sharpened = c + detail * (strength * mix(0.65, 1.85, amp) * noiseGate);
+                vec3 margin = vec3(0.025 * strength);
                 sharpened = clamp(sharpened, max(vec3(0.0), minEnv - margin), min(vec3(1.0), maxEnv + margin));
 
-                // Subtle triangular dither de-banding only in flat/dark gradient zones
+                // AMOLED shadow-toe curve: crush raised dark-gray compression haze (< ~0.03) toward #000000
+                // without touching midtones or highlights
+                float sLuma = luma(sharpened);
+                float shadowToe = smoothstep(0.004, 0.045, sLuma);
+                sharpened *= mix(0.0, 1.0, shadowToe);
+
+                // Subtle triangular dither de-banding only in mid-dark gradients (never re-brighten pure black)
                 float contrastSpan = lMax - lMin;
-                float bandMask = 1.0 - smoothstep(0.012, 0.055, contrastSpan);
-                float dither = (hash12(mod(gl_FragCoord.xy, vec2(256.0))) - 0.5) * (1.2 / 255.0) * bandMask;
+                float bandMask = (1.0 - smoothstep(0.012, 0.055, contrastSpan)) * smoothstep(0.015, 0.05, sLuma);
+                float dither = (hash12(mod(gl_FragCoord.xy, vec2(256.0))) - 0.5) * (1.1 / 255.0) * bandMask;
 
                 vec3 finalRgb = clamp(sharpened + vec3(dither), 0.0, 1.0);
                 gl_FragColor = vec4(finalRgb, 1.0);

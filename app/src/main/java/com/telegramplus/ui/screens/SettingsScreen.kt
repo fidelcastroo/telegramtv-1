@@ -54,7 +54,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.telegramplus.BuildConfig
 import com.telegramplus.cloud.CloudSyncStatus
 import com.telegramplus.cloud.GoogleAuthUser
 import com.telegramplus.data.local.AppSettings
@@ -71,6 +70,9 @@ import com.telegramplus.ui.theme.SignalGreen
 import com.telegramplus.ui.theme.TvBrandBlue
 import com.telegramplus.util.Formatters
 import org.drinkless.tdlib.TdApi
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun SettingsScreen(
@@ -109,7 +111,8 @@ fun SettingsScreen(
     onSwitchProfile: () -> Unit = {},
     onSignInGoogle: () -> Unit = {},
     onSignOutGoogle: () -> Unit = {},
-    onSyncCloudNow: () -> Unit = {}
+    onSyncCloudNow: () -> Unit = {},
+    onToggleAutoDeleteCompleted: (Boolean) -> Unit = {}
 ) {
     val scheme = MaterialTheme.colorScheme
     var showAdvancedSheet by remember { mutableStateOf(false) }
@@ -136,21 +139,15 @@ fun SettingsScreen(
             .padding(bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // Top Bar: Telegram TV Logo & Version
+        // Top Bar: Telegram TV Logo
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.Start,
             verticalAlignment = Alignment.CenterVertically
         ) {
             TelegramTvLogo(fontSize = 18.sp)
-            Text(
-                text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                color = scheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                modifier = Modifier.testTag("app_version_badge")
-            )
         }
 
         // Title: Ayarlar
@@ -163,7 +160,7 @@ fun SettingsScreen(
             letterSpacing = (-0.5).sp
         )
 
-        // 1. Hesap Kartı (Yalnızca e-posta ve Çıkış Yap)
+        // 1. Hesap ve Bulut Eşitleme Kartı
         Surface(
             color = scheme.surfaceContainer,
             shape = RoundedCornerShape(24.dp),
@@ -172,46 +169,105 @@ fun SettingsScreen(
                 .fillMaxWidth()
                 .testTag("settings_account_card")
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Hesap",
-                        color = scheme.onSurface,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    val accountEmail = googleUser?.email?.takeIf { it.isNotBlank() } ?: "Oturum kapalı"
-                    Text(
-                        text = accountEmail,
-                        color = scheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        modifier = Modifier.testTag("settings_account_email")
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Button(
-                    onClick = onSignOutGoogle,
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = scheme.surfaceContainerHighest,
-                        contentColor = Color(0xFFF87171)
-                    ),
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("settings_google_signout_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Çıkış Yap", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hesap",
+                            color = scheme.onSurface,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        val accountEmail = googleUser?.email?.takeIf { it.isNotBlank() } ?: "Oturum kapalı"
+                        Text(
+                            text = accountEmail,
+                            color = scheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            modifier = Modifier.testTag("settings_account_email")
+                        )
+                        val syncTs = cloudSyncStatus.lastSyncedAtMs ?: settings.lastCloudSyncAtMs.takeIf { it > 0L }
+                        val syncLabel = remember(syncTs) {
+                            if (syncTs != null && syncTs > 0L) {
+                                val fmt = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+                                "Son eşitleme: ${fmt.format(Date(syncTs))}"
+                            } else {
+                                "Son eşitleme: Henüz eşitlenmedi"
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = syncLabel,
+                            color = scheme.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            modifier = Modifier.testTag("settings_cloud_sync_timestamp")
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Button(
+                        onClick = onSignOutGoogle,
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = scheme.surfaceContainerHighest,
+                            contentColor = Color(0xFFF87171)
+                        ),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("settings_google_signout_button")
+                    ) {
+                        Text("Çıkış Yap", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
+                }
+
+                if (!cloudSyncStatus.error.isNullOrBlank()) {
+                    Surface(
+                        color = scheme.errorContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = cloudSyncStatus.error,
+                            color = scheme.onErrorContainer,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onSyncCloudNow,
+                    enabled = !cloudSyncStatus.isSyncing && googleUser != null,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, TvBrandBlue.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("settings_cloud_sync_button")
+                ) {
+                    if (cloudSyncStatus.isSyncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = TvBrandBlue,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Buluta Eşitleniyor...", color = TvBrandBlue, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    } else {
+                        Text("Buluta Eşitle", color = TvBrandBlue, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    }
                 }
             }
         }
 
-        // 2. Aktarımlar & Kurulum Rehberi
+        // 2. Aktarımlar, Otomatik Silme & Kurulum Rehberi
         Surface(
             color = scheme.surfaceContainer,
             shape = RoundedCornerShape(24.dp),
@@ -219,6 +275,34 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Tamamlanan İndirmeleri Otomatik Sil",
+                            color = scheme.onSurface,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "İzleme veya dinleme %100 bittiğinde çevrimdışı kopyayı cihazdan kaldırır",
+                            color = scheme.onSurfaceVariant,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Switch(
+                        checked = settings.autoDeleteCompletedDownloads,
+                        onCheckedChange = onToggleAutoDeleteCompleted,
+                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = TvBrandBlue),
+                        modifier = Modifier.testTag("settings_auto_delete_switch")
+                    )
+                }
+                HorizontalDivider(color = scheme.outline, thickness = 1.dp)
                 NavigationRowItem(
                     title = "Aktarımlar",
                     testTag = "settings_row_transfers",

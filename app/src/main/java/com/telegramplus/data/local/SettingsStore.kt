@@ -74,14 +74,15 @@ data class AppSettings(
     val telegramIndexMessageId: Long = 0L,
     val activeProfileId: String = ProfileConstraints.DEFAULT_PROFILE_ID,
     val catalogRowOrderCsv: String = "",
-    val preferredVideoQualityId: String = "auto",
     val authSessionLocked: Boolean = false,
     val authUserUid: String = "",
     val authUserName: String = "",
     val authUserEmail: String = "",
     val authUserPhoto: String = "",
     val purgedStarterProfilesV1: Boolean = false,
-    val syncedVirtualEpisodeTitlesV401: Boolean = false
+    val syncedVirtualEpisodeTitlesV401: Boolean = false,
+    val autoDeleteCompletedDownloads: Boolean = true,
+    val lastCloudSyncAtMs: Long = 0L
 ) {
     val isTelegramConnected: Boolean
         get() = telegramUserId != 0L && telegramAccountName.isNotBlank()
@@ -115,7 +116,6 @@ class SettingsStore(private val context: Context) {
         val TELEGRAM_INDEX_MESSAGE_ID = longPreferencesKey("telegram_index_message_id")
         val ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
         val CATALOG_ROW_ORDER_CSV = stringPreferencesKey("catalog_row_order_csv")
-        val PREFERRED_VIDEO_QUALITY_ID = stringPreferencesKey("preferred_video_quality_id")
         val AUTH_SESSION_LOCKED = booleanPreferencesKey("auth_session_locked")
         val AUTH_USER_UID = stringPreferencesKey("auth_user_uid")
         val AUTH_USER_NAME = stringPreferencesKey("auth_user_name")
@@ -124,6 +124,8 @@ class SettingsStore(private val context: Context) {
         val LOCAL_AUTH_ACCOUNTS_JSON = stringPreferencesKey("local_auth_accounts_json")
         val PURGED_STARTER_PROFILES_V1 = booleanPreferencesKey("purged_starter_profiles_v1")
         val SYNCED_VIRTUAL_EPISODE_TITLES_V401 = booleanPreferencesKey("synced_virtual_episode_titles_v401")
+        val AUTO_DELETE_COMPLETED_DOWNLOADS = booleanPreferencesKey("auto_delete_completed_downloads")
+        val LAST_CLOUD_SYNC_AT_MS = longPreferencesKey("last_cloud_sync_at_ms")
     }
 
     val settingsFlow: Flow<AppSettings> = context.telegramTvPrefsDataStore.data.map { prefs ->
@@ -152,14 +154,15 @@ class SettingsStore(private val context: Context) {
             telegramIndexMessageId = prefs[Keys.TELEGRAM_INDEX_MESSAGE_ID] ?: 0L,
             activeProfileId = prefs[Keys.ACTIVE_PROFILE_ID].orEmpty().ifBlank { ProfileConstraints.DEFAULT_PROFILE_ID },
             catalogRowOrderCsv = prefs[Keys.CATALOG_ROW_ORDER_CSV].orEmpty(),
-            preferredVideoQualityId = prefs[Keys.PREFERRED_VIDEO_QUALITY_ID].orEmpty().ifBlank { "auto" },
             authSessionLocked = prefs[Keys.AUTH_SESSION_LOCKED] ?: false,
             authUserUid = prefs[Keys.AUTH_USER_UID].orEmpty(),
             authUserName = prefs[Keys.AUTH_USER_NAME].orEmpty(),
             authUserEmail = prefs[Keys.AUTH_USER_EMAIL].orEmpty(),
             authUserPhoto = prefs[Keys.AUTH_USER_PHOTO].orEmpty(),
             purgedStarterProfilesV1 = prefs[Keys.PURGED_STARTER_PROFILES_V1] ?: false,
-            syncedVirtualEpisodeTitlesV401 = prefs[Keys.SYNCED_VIRTUAL_EPISODE_TITLES_V401] ?: false
+            syncedVirtualEpisodeTitlesV401 = prefs[Keys.SYNCED_VIRTUAL_EPISODE_TITLES_V401] ?: false,
+            autoDeleteCompletedDownloads = prefs[Keys.AUTO_DELETE_COMPLETED_DOWNLOADS] ?: true,
+            lastCloudSyncAtMs = prefs[Keys.LAST_CLOUD_SYNC_AT_MS] ?: 0L
         )
     }
 
@@ -196,7 +199,10 @@ class SettingsStore(private val context: Context) {
             it[Keys.TELEGRAM_INDEX_MESSAGE_ID] = restored.telegramIndexMessageId
             it[Keys.ACTIVE_PROFILE_ID] = restored.activeProfileId.ifBlank { ProfileConstraints.DEFAULT_PROFILE_ID }
             it[Keys.CATALOG_ROW_ORDER_CSV] = restored.catalogRowOrderCsv
-            it[Keys.PREFERRED_VIDEO_QUALITY_ID] = restored.preferredVideoQualityId.ifBlank { "auto" }
+            it[Keys.AUTO_DELETE_COMPLETED_DOWNLOADS] = restored.autoDeleteCompletedDownloads
+            if (restored.lastCloudSyncAtMs > 0L) {
+                it[Keys.LAST_CLOUD_SYNC_AT_MS] = restored.lastCloudSyncAtMs
+            }
         }
     }
 
@@ -324,10 +330,13 @@ class SettingsStore(private val context: Context) {
         notifyChanged()
     }
 
-    suspend fun setPreferredVideoQualityId(qualityId: String) {
-        val clean = qualityId.trim().ifBlank { "auto" }
-        context.telegramTvPrefsDataStore.edit { it[Keys.PREFERRED_VIDEO_QUALITY_ID] = clean }
+    suspend fun setAutoDeleteCompletedDownloads(enabled: Boolean) {
+        context.telegramTvPrefsDataStore.edit { it[Keys.AUTO_DELETE_COMPLETED_DOWNLOADS] = enabled }
         notifyChanged()
+    }
+
+    suspend fun setLastCloudSyncAtMs(timestampMs: Long) {
+        context.telegramTvPrefsDataStore.edit { it[Keys.LAST_CLOUD_SYNC_AT_MS] = timestampMs }
     }
 
     suspend fun setThemeMode(mode: AppThemeMode) {

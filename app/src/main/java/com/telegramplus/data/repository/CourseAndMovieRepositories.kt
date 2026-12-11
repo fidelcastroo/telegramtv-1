@@ -523,9 +523,11 @@ class MovieRepository(
         notifyChanged()
     }
 
-    suspend fun updateSharpnessLevel(movieId: String, level: Int) {
-        movieDao.updateMovieSharpness(movieId, level.coerceIn(0, 2))
-        notifyChanged()
+    suspend fun updateMovieDuration(movieId: String, durationMs: Long) {
+        if (durationMs > 0L) {
+            movieDao.updateMovieDuration(movieId, durationMs)
+            notifyChanged()
+        }
     }
 
     suspend fun generateVirtualEpisodes(

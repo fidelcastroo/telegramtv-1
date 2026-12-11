@@ -120,6 +120,7 @@ class AppContainer(application: Application) {
     val onlineSubtitleRepository = OnlineSubtitleRepository()
 
     val courseCompletionEvents = MutableSharedFlow<LessonCompletionBanner>(extraBufferCapacity = 8)
+    val autoDeleteToastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     val telegramUploadEngine = TelegramUploadEngine(
         context = application,

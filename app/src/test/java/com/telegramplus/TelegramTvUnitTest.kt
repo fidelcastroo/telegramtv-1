@@ -27,7 +27,6 @@ import com.telegramplus.media.CinematicSharpenEffect
 import com.telegramplus.media.Media3PlayerFactory
 import com.telegramplus.media.Mp4CoverInjector
 import com.telegramplus.media.Mp4SoftSubMuxer
-import com.telegramplus.media.SharpnessMode
 import com.telegramplus.media.SubtitleConverter
 import com.telegramplus.media.VirtualEpisodeWindow
 import com.telegramplus.proxy.LocalStreamProxyServer
@@ -243,7 +242,7 @@ class TelegramTvUnitTest {
     }
 
     @Test
-    fun course_stats_summary_and_sharpness_modes_work_accurately() {
+    fun course_stats_summary_and_v405_defaults_work_accurately() {
         val summary = CourseStatsSummary(
             totalStudySeconds = 3665L,
             todayStudySeconds = 1200L,
@@ -253,10 +252,17 @@ class TelegramTvUnitTest {
             totalCoursesCount = 2
         )
         assertEquals(25, summary.overallProgressPercent)
-        assertEquals(SharpnessMode.OFF, SharpnessMode.fromLevel(0))
-        assertEquals(SharpnessMode.BALANCED, SharpnessMode.fromLevel(1))
-        assertEquals(SharpnessMode.HIGH, SharpnessMode.fromLevel(2))
-        assertEquals(SharpnessMode.OFF, SharpnessMode.fromLevel(99))
+        assertTrue(AppSettings().autoDeleteCompletedDownloads)
+
+        val split120by25 = MovieRepository.computeVirtualSlices(
+            movieId = "m120",
+            totalDurationMs = 120L * 60_000L,
+            segmentMinutes = 25,
+            movieTitle = "Kurtlar Vadisi"
+        )
+        assertEquals(5, split120by25.size)
+        assertEquals(25L * 60_000L, split120by25[0].endMs - split120by25[0].startMs)
+        assertEquals(20L * 60_000L, split120by25[4].endMs - split120by25[4].startMs)
     }
 
     @Test
@@ -273,13 +279,10 @@ class TelegramTvUnitTest {
     }
 
     @Test
-    fun cinematic_sharpen_effect_updates_mode_in_place_without_becoming_noop() {
-        val effect = CinematicSharpenEffect(SharpnessMode.OFF)
+    fun cinematic_sharpen_effect_is_always_active_without_becoming_noop() {
+        val effect = CinematicSharpenEffect()
         assertFalse(effect.isNoOp(1920, 1080))
-        effect.setMode(SharpnessMode.BALANCED)
-        effect.setMode(SharpnessMode.HIGH)
-        effect.setMode(SharpnessMode.OFF)
-        assertFalse(effect.isNoOp(1920, 1080))
+        assertFalse(effect.isNoOp(3840, 2160))
     }
 
     @Test

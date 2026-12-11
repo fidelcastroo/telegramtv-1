@@ -242,6 +242,7 @@ class TelegramTvViewModel(application: Application) : AndroidViewModel(applicati
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val sessionSelectedProfileId = MutableStateFlow<String?>(null)
+    private val userRequestedProfileSwitch = MutableStateFlow(false)
 
     val profiles: StateFlow<List<ProfileEntity>> = container.database.profileDao().observeAllProfiles()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -278,6 +279,27 @@ class TelegramTvViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             TdLibManager.lastError.collect { err ->
                 _telegramError.value = err
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                googleUser,
+                profiles,
+                settings,
+                sessionSelectedProfileId,
+                userRequestedProfileSwitch
+            ) { user, profList, appSettings, selectedId, explicitSwitch ->
+                if (user == null || !selectedId.isNullOrBlank() || explicitSwitch || profList.isEmpty()) {
+                    null
+                } else {
+                    val candidate = profList.firstOrNull { it.id == appSettings.activeProfileId }
+                        ?: profList.singleOrNull()
+                    if (candidate != null && candidate.pinHash.isNullOrBlank()) candidate.id else null
+                }
+            }.collect { autoProfileId ->
+                if (!autoProfileId.isNullOrBlank() && sessionSelectedProfileId.value == null) {
+                    sessionSelectedProfileId.value = autoProfileId
+                }
             }
         }
     }
@@ -802,6 +824,17 @@ class TelegramTvViewModel(application: Application) : AndroidViewModel(applicati
                 )
             )
             container.firebaseCloudSyncManager.scheduleAutoBackup()
+        }
+    }
+
+    fun handleExplorerMediaAutoDelete(fileId: String) {
+        if (fileId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!container.settingsStore.current().autoDeleteCompletedDownloads) return@launch
+            val deleted = container.offlineVaultManager.deleteCachedMediaBySourceIds(listOf(fileId))
+            if (deleted.isNotEmpty()) {
+                container.autoDeleteToastEvents.tryEmit("İzlenen indirilen içerik otomatik olarak silindi")
+            }
         }
     }
 
@@ -1793,6 +1826,7 @@ class TelegramTvViewModel(application: Application) : AndroidViewModel(applicati
     // --- Profile & Google Auth & Watch Party Methods ---
 
     fun clearActiveSessionProfile() {
+        userRequestedProfileSwitch.value = true
         sessionSelectedProfileId.value = null
     }
 
@@ -1802,6 +1836,7 @@ class TelegramTvViewModel(application: Application) : AndroidViewModel(applicati
             sessionSelectedProfileId.value = null
             return
         }
+        userRequestedProfileSwitch.value = false
         sessionSelectedProfileId.value = clean
         viewModelScope.launch {
             container.settingsStore.setActiveProfileId(clean)
@@ -1871,9 +1906,9 @@ class TelegramTvViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun setPreferredVideoQualityId(qualityId: String) {
+    fun setAutoDeleteCompletedDownloads(enabled: Boolean) {
         viewModelScope.launch {
-            container.settingsStore.setPreferredVideoQualityId(qualityId)
+            container.settingsStore.setAutoDeleteCompletedDownloads(enabled)
         }
     }
 
@@ -1935,6 +1970,7 @@ class TelegramTvViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             // Preserve all local Room profiles, playlists, watch history & settings;
             // only clear the active UI profile gate and Firebase auth session token.
+            userRequestedProfileSwitch.value = false
             sessionSelectedProfileId.value = null
             container.firebaseCloudSyncManager.signOut()
             _events.emit(TelegramTvUiEvent.ShowMessage("Hesap çıkışı yapıldı"))

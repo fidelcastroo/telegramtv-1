@@ -35,7 +35,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Category
@@ -78,7 +77,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -109,9 +110,9 @@ import com.telegramplus.data.local.TransferTaskEntity
 import com.telegramplus.data.local.VirtualEpisodeEntity
 import com.telegramplus.data.local.WatchedArchiveEntity
 import com.telegramplus.engine.GlobalTransferTelemetry
-import com.telegramplus.media.SharpnessMode
 import com.telegramplus.ui.components.AnimatedTelegramTvBadge
 import com.telegramplus.ui.components.OfflineVaultStatusButton
+import com.telegramplus.ui.components.TelegramVaultDownloadState
 import com.telegramplus.ui.components.TelegramVideoPickerSheet
 import com.telegramplus.ui.components.VaultDownloadStage
 import com.telegramplus.ui.components.VideoSourcePickerBottomSheet
@@ -158,12 +159,15 @@ fun MoviesScreen(
     onClearVirtualEpisodes: (movieId: String) -> Unit,
     onUpdateVirtualEpisodeMeta: (episodeId: String, title: String, description: String, coverUri: String?) -> Unit,
     onMarkVirtualEpisodeWatched: (episodeId: String, watched: Boolean) -> Unit,
-    onSetSharpnessLevel: (movieId: String, level: Int) -> Unit,
     onPlayMovie: (MovieEntity, VirtualEpisodeEntity?) -> Unit,
     onDeleteMovie: (movieId: String) -> Unit,
     onAddToWatchedArchive: (MovieEntity, categoryName: String?) -> Unit,
     onAddManualWatchedArchive: (title: String, durationMinutes: Int, overview: String, posterUri: String?) -> Unit,
     onRemoveFromWatchedArchive: (archiveId: String) -> Unit,
+    episodeDownloadProgress: Map<String, Float> = emptyMap(),
+    onProbeMovieDuration: suspend (String) -> Long = { 0L },
+    onDownloadVirtualEpisode: (MovieEntity, VirtualEpisodeEntity) -> Unit = { _, _ -> },
+    onCancelVirtualEpisodeDownload: (String) -> Unit = {},
     onDownloadTelegramFile: (String) -> Unit = {},
     onCancelDownloadFile: (String) -> Unit = {},
     onWatchParty: (MovieEntity) -> Unit = {},
@@ -263,7 +267,10 @@ fun MoviesScreen(
                 onClearEpisodes = { onClearVirtualEpisodes(selectedMovie.id) },
                 onUpdateEpisodeMeta = onUpdateVirtualEpisodeMeta,
                 onToggleEpisodeWatched = onMarkVirtualEpisodeWatched,
-                onSetSharpnessLevel = { lvl -> onSetSharpnessLevel(selectedMovie.id, lvl) },
+                episodeDownloadProgress = episodeDownloadProgress,
+                onProbeMovieDuration = onProbeMovieDuration,
+                onDownloadVirtualEpisode = onDownloadVirtualEpisode,
+                onCancelVirtualEpisodeDownload = onCancelVirtualEpisodeDownload,
                 onArchiveWatched = { onAddToWatchedArchive(selectedMovie, catName) },
                 onDeleteMovie = {
                     onDeleteMovie(selectedMovie.id)
@@ -330,7 +337,7 @@ fun MoviesScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Add,
-                                contentDescription = if (subTab == 0) "Film Ekle" else "Arşive Ekle",
+                                contentDescription = if (subTab == 0) "İçerik Ekle" else "Arşive Ekle",
                                 tint = Color.White,
                                 modifier = Modifier.size(22.dp)
                             )
@@ -402,7 +409,7 @@ fun MoviesScreen(
 
     if (showSourceMenuSheet) {
         VideoSourcePickerBottomSheet(
-            title = "Kütüphaneye Film Ekle",
+            title = "Kütüphaneye İçerik Ekle",
             onSelectTelegram = {
                 showMovieTelegramPicker = true
                 onOpenTelegramPicker()
@@ -955,12 +962,12 @@ private fun AddMovieDashedCard(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
-                    contentDescription = "Film Ekle",
+                    contentDescription = "İçerik Ekle",
                     tint = scheme.onSurfaceVariant,
                     modifier = Modifier.size(26.dp)
                 )
                 Text(
-                    text = "Film Ekle",
+                    text = "İçerik Ekle",
                     color = scheme.onSurfaceVariant,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium
@@ -1016,7 +1023,10 @@ private fun MovieDetailScreen(
     onClearEpisodes: () -> Unit,
     onUpdateEpisodeMeta: (episodeId: String, title: String, description: String, coverUri: String?) -> Unit,
     onToggleEpisodeWatched: (episodeId: String, watched: Boolean) -> Unit,
-    onSetSharpnessLevel: (Int) -> Unit,
+    episodeDownloadProgress: Map<String, Float>,
+    onProbeMovieDuration: suspend (String) -> Long,
+    onDownloadVirtualEpisode: (MovieEntity, VirtualEpisodeEntity) -> Unit,
+    onCancelVirtualEpisodeDownload: (String) -> Unit,
     onArchiveWatched: () -> Unit,
     onDeleteMovie: () -> Unit,
     onDownloadTelegramFile: (String) -> Unit,
@@ -1028,7 +1038,6 @@ private fun MovieDetailScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showSettingsSheetDialog by remember { mutableStateOf(false) }
     var showSplitDialog by remember { mutableStateOf(false) }
-    var showSharpnessDialog by remember { mutableStateOf(false) }
     var showCategoryAssignDialog by remember { mutableStateOf(false) }
     var editingEpisode by remember { mutableStateOf<VirtualEpisodeEntity?>(null) }
     var editingMovie by remember { mutableStateOf(false) }
@@ -1158,19 +1167,6 @@ private fun MovieDetailScreen(
                                     onClick = {
                                         showOverflowMenu = false
                                         showSplitDialog = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            "Netleştirme (${SharpnessMode.fromLevel(movie.shaderSharpnessLevel).label})",
-                                            color = scheme.onSurface
-                                        )
-                                    },
-                                    leadingIcon = { Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, tint = TurboEmerald) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showSharpnessDialog = true
                                     }
                                 )
                                 if (categories.isNotEmpty()) {
@@ -1494,6 +1490,32 @@ private fun MovieDetailScreen(
                                 }
                             }
                         }
+
+                        Spacer(Modifier.height(10.dp))
+
+                        OutlinedButton(
+                            onClick = { showSplitDialog = true },
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, TvBrandBlue.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("movie_detail_virtual_split_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCut,
+                                contentDescription = null,
+                                tint = TvBrandBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (episodes.isEmpty()) "Sanal Bölümlere Ayır" else "Sanal Bölümleri Düzenle (${episodes.size} Bölüm)",
+                                color = scheme.onSurface,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
@@ -1597,11 +1619,23 @@ private fun MovieDetailScreen(
 
                         Spacer(Modifier.width(6.dp))
 
-                        if (telegramFileId != null) {
+                        val epVaultKey = "vep_${ep.id}"
+                        val epProg = episodeDownloadProgress[ep.id]
+                        val epVaultState = remember(epVaultKey, epProg, offlineVaultItems) {
+                            when {
+                                offlineVaultItems.any { it.sourceFileId == epVaultKey } ->
+                                    TelegramVaultDownloadState(VaultDownloadStage.CACHED, 1f)
+                                epProg != null ->
+                                    TelegramVaultDownloadState(VaultDownloadStage.DOWNLOADING, epProg.coerceIn(0.02f, 0.99f))
+                                else ->
+                                    TelegramVaultDownloadState(VaultDownloadStage.NOT_CACHED, 0f)
+                            }
+                        }
+                        if (telegramFileId != null || !movie.localUri.isNullOrBlank() || epVaultState.stage != VaultDownloadStage.NOT_CACHED) {
                             OfflineVaultStatusButton(
-                                vaultState = movieVaultState,
-                                onDownload = { onDownloadTelegramFile(telegramFileId) },
-                                onCancel = { onCancelDownloadFile(telegramFileId) }
+                                vaultState = epVaultState,
+                                onDownload = { onDownloadVirtualEpisode(movie, ep) },
+                                onCancel = { onCancelVirtualEpisodeDownload(ep.id) }
                             )
                         }
 
@@ -1682,17 +1716,6 @@ private fun MovieDetailScreen(
                     OutlinedButton(
                         onClick = {
                             showSettingsSheetDialog = false
-                            showSharpnessDialog = true
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Görüntü Netliği (${SharpnessMode.fromLevel(movie.shaderSharpnessLevel).label})", modifier = Modifier.weight(1f))
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            showSettingsSheetDialog = false
                             editingMovie = true
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -1735,8 +1758,10 @@ private fun MovieDetailScreen(
 
     if (showSplitDialog) {
         VirtualSplitConfigDialog(
+            movieId = movie.id,
             currentDurationMs = movie.durationMs,
             hasExistingEpisodes = episodes.isNotEmpty(),
+            onProbeMovieDuration = onProbeMovieDuration,
             onConfirm = { totalDurMs, segmentMins ->
                 onSplitEpisodes(totalDurMs, segmentMins)
                 showSplitDialog = false
@@ -1746,31 +1771,6 @@ private fun MovieDetailScreen(
                 showSplitDialog = false
             },
             onDismiss = { showSplitDialog = false }
-        )
-    }
-
-    if (showSharpnessDialog) {
-        AlertDialog(
-            onDismissRequest = { showSharpnessDialog = false },
-            containerColor = scheme.surfaceContainer,
-            title = { Text("GLSL CAS Netleştirme", color = scheme.onSurface) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SharpnessMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = movie.shaderSharpnessLevel == mode.level,
-                            onClick = {
-                                onSetSharpnessLevel(mode.level)
-                                showSharpnessDialog = false
-                            },
-                            label = { Text(mode.label) }
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showSharpnessDialog = false }) { Text("Kapat") }
-            }
         )
     }
 
@@ -1981,16 +1981,58 @@ private fun WatchedArchiveView(
 
 @Composable
 private fun VirtualSplitConfigDialog(
+    movieId: String,
     currentDurationMs: Long,
     hasExistingEpisodes: Boolean,
+    onProbeMovieDuration: suspend (String) -> Long,
     onConfirm: (totalDurationMs: Long, segmentMinutes: Int) -> Unit,
     onClear: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val defaultTotalMins = if (currentDurationMs > 0L) (currentDurationMs / 60_000L).toInt().coerceAtLeast(1) else 100
-    var totalMinutesStr by remember { mutableStateOf(defaultTotalMins.toString()) }
-    var segmentMinutesStr by remember { mutableStateOf("20") }
+    val scope = rememberCoroutineScope()
+    var detectedDurMs by remember(movieId, currentDurationMs) { mutableStateOf(currentDurationMs.coerceAtLeast(0L)) }
+    var isProbing by remember(movieId) { mutableStateOf(false) }
+    var probeFailed by remember(movieId) { mutableStateOf(false) }
+    var segmentMinutesStr by remember { mutableStateOf("25") }
+
+    suspend fun runProbe() {
+        isProbing = true
+        probeFailed = false
+        val probed = onProbeMovieDuration(movieId)
+        if (probed > 0L) {
+            detectedDurMs = probed
+        } else {
+            probeFailed = true
+        }
+        isProbing = false
+    }
+
+    LaunchedEffect(movieId) {
+        if (detectedDurMs <= 0L) {
+            runProbe()
+        }
+    }
+
+    val segMins = segmentMinutesStr.toIntOrNull()?.coerceIn(1, 600) ?: 25
+    val previewBreakdown = remember(detectedDurMs, segMins) {
+        if (detectedDurMs <= 0L) null
+        else {
+            val stepMs = segMins.toLong() * 60_000L
+            val fullCount = (detectedDurMs / stepMs).toInt()
+            val remMs = detectedDurMs % stepMs
+            val remMins = ((remMs + 30_000L) / 60_000L).toInt().coerceAtLeast(if (remMs > 0L) 1 else 0)
+            val totalParts = fullCount + if (remMs > 0L) 1 else 0
+            when {
+                remMs > 0L && fullCount > 0 ->
+                    "$totalParts bölüm (${fullCount}×$segMins dk + son bölüm $remMins dk)"
+                fullCount > 0 ->
+                    "$totalParts bölüm (${fullCount}×$segMins dk)"
+                else ->
+                    "1 bölüm ($remMins dk)"
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1999,20 +2041,78 @@ private fun VirtualSplitConfigDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Dosya fiziksel olarak kesilmeden zaman aralıklarına bölünür.",
+                    "Dosya fiziksel olarak kesilmeden metadata süresine göre zaman aralıklarına bölünür.",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant
                 )
-                OutlinedTextField(
-                    value = totalMinutesStr,
-                    onValueChange = { totalMinutesStr = it.filter(Char::isDigit) },
-                    label = { Text("Toplam Film Süresi (dk)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
+                Surface(
+                    color = scheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, scheme.outline),
                     modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(20, 30, 45).forEach { preset ->
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        when {
+                            isProbing -> {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = TvBrandBlue,
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = "Video süresi metadata’dan algılanıyor...",
+                                    color = scheme.onSurfaceVariant,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            detectedDurMs > 0L -> {
+                                val minsTotal = (detectedDurMs / 60_000L).toInt()
+                                val durFormatted = Formatters.formatDurationMillis(detectedDurMs) ?: "$minsTotal dk"
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Algılanan Toplam Süre: $minsTotal dk ($durFormatted)",
+                                        color = TurboEmerald,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (previewBreakdown != null) {
+                                        Text(
+                                            text = "Bölüm Planı: $previewBreakdown",
+                                            color = TvBrandBlue,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+                            }
+                            probeFailed -> {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "Video süresi henüz okunamadı. Bağlantıyı kontrol edip tekrar deneyin.",
+                                        color = scheme.error,
+                                        fontSize = 12.sp
+                                    )
+                                    TextButton(
+                                        onClick = { scope.launch { runProbe() } },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("Süreyi Yeniden Tara", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(listOf(20, 25, 30, 45)) { _, preset ->
                         FilterChip(
                             selected = segmentMinutesStr == preset.toString(),
                             onClick = { segmentMinutesStr = preset.toString() },
@@ -2023,7 +2123,7 @@ private fun VirtualSplitConfigDialog(
                 OutlinedTextField(
                     value = segmentMinutesStr,
                     onValueChange = { segmentMinutesStr = it.filter(Char::isDigit) },
-                    label = { Text("Bölüm Uzunluğu (Manuel Dakika)") },
+                    label = { Text("Bölüm Uzunluğu (Dakika)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     modifier = Modifier
@@ -2035,10 +2135,9 @@ private fun VirtualSplitConfigDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val totMins = totalMinutesStr.toIntOrNull()?.coerceAtLeast(1) ?: defaultTotalMins
-                    val segMins = segmentMinutesStr.toIntOrNull()?.coerceIn(1, 600) ?: 20
-                    onConfirm(totMins * 60_000L, segMins)
+                    onConfirm(detectedDurMs, segMins)
                 },
+                enabled = !isProbing && detectedDurMs > 0L,
                 modifier = Modifier.testTag("confirm_virtual_split_button")
             ) {
                 Text("Bölümleri Oluştur")
@@ -2187,7 +2286,7 @@ internal fun AddMovieConfigDialog(
         posterUri: String?
     ) -> Unit,
     onDismiss: () -> Unit,
-    dialogTitle: String = "Film Ekle",
+    dialogTitle: String = "İçerik Ekle",
     confirmLabel: String = "Kütüphaneye Ekle"
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -2195,13 +2294,8 @@ internal fun AddMovieConfigDialog(
     var overview by remember { mutableStateOf("") }
     var selectedCatId by remember { mutableStateOf<String?>(null) }
     var enableSplit by remember { mutableStateOf(false) }
-    var splitMinsStr by remember { mutableStateOf("20") }
-    var totalDurMinsStr by remember {
-        mutableStateOf(
-            if (initialDurationMs > 0L) (initialDurationMs / 60_000L).toInt().coerceAtLeast(1).toString()
-            else "0"
-        )
-    }
+    var splitMinsStr by remember { mutableStateOf("25") }
+    val autoDurationMins = if (initialDurationMs > 0L) (initialDurationMs / 60_000L).toInt().coerceAtLeast(1) else 0
     var posterUriStr by remember { mutableStateOf<String?>(null) }
     if (externalPosterUri != null) {
         posterUriStr = externalPosterUri
@@ -2294,18 +2388,16 @@ internal fun AddMovieConfigDialog(
 
                 if (enableSplit) {
                     OutlinedTextField(
-                        value = totalDurMinsStr,
-                        onValueChange = { totalDurMinsStr = it.filter(Char::isDigit) },
-                        label = { Text("Toplam Süre (dk, 0 = otomatik)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
                         value = splitMinsStr,
                         onValueChange = { splitMinsStr = it.filter(Char::isDigit) },
                         label = { Text("Her Bölüm (dk: 20, 25, 30, 45...)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true
+                    )
+                    Text(
+                        text = "Toplam süre video metadata’sından otomatik algılanır.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant
                     )
                 }
             }
@@ -2313,9 +2405,8 @@ internal fun AddMovieConfigDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val totMins = totalDurMinsStr.toIntOrNull()?.coerceAtLeast(0) ?: 0
-                    val segMins = if (enableSplit) splitMinsStr.toIntOrNull()?.coerceIn(1, 600) ?: 20 else null
-                    onConfirm(title, overview, selectedCatId, segMins, totMins, posterUriStr)
+                    val segMins = if (enableSplit) splitMinsStr.toIntOrNull()?.coerceIn(1, 600) ?: 25 else null
+                    onConfirm(title, overview, selectedCatId, segMins, autoDurationMins, posterUriStr)
                 },
                 enabled = title.isNotBlank()
             ) { Text(confirmLabel) }

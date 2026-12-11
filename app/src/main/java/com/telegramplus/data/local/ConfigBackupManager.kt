@@ -38,7 +38,7 @@ data class SettingsBackupDto(
     val telegramIndexMessageId: Long = 0L,
     val activeProfileId: String = ProfileConstraints.DEFAULT_PROFILE_ID,
     val catalogRowOrderCsv: String = "",
-    val preferredVideoQualityId: String = "auto"
+    val autoDeleteCompletedDownloads: Boolean = true
 )
 
 @JsonClass(generateAdapter = true)
@@ -78,7 +78,7 @@ object ConfigBackupSerializer {
                 telegramIndexMessageId = settings.telegramIndexMessageId,
                 activeProfileId = settings.activeProfileId,
                 catalogRowOrderCsv = settings.catalogRowOrderCsv,
-                preferredVideoQualityId = settings.preferredVideoQualityId
+                autoDeleteCompletedDownloads = settings.autoDeleteCompletedDownloads
             )
         )
         return adapter.toJson(payload)
@@ -113,7 +113,7 @@ object ConfigBackupSerializer {
             telegramIndexMessageId = dto.telegramIndexMessageId,
             activeProfileId = dto.activeProfileId.ifBlank { ProfileConstraints.DEFAULT_PROFILE_ID },
             catalogRowOrderCsv = dto.catalogRowOrderCsv,
-            preferredVideoQualityId = dto.preferredVideoQualityId.ifBlank { "auto" }
+            autoDeleteCompletedDownloads = dto.autoDeleteCompletedDownloads
         )
     }
 }
@@ -194,7 +194,7 @@ class ConfigBackupManager(
             telegramIndexMessageId = if (currentSettings.telegramIndexMessageId != 0L) currentSettings.telegramIndexMessageId else restored.telegramIndexMessageId,
             activeProfileId = currentSettings.activeProfileId.ifBlank { restored.activeProfileId },
             catalogRowOrderCsv = currentSettings.catalogRowOrderCsv.ifBlank { restored.catalogRowOrderCsv },
-            preferredVideoQualityId = currentSettings.preferredVideoQualityId.ifBlank { restored.preferredVideoQualityId }
+            autoDeleteCompletedDownloads = restored.autoDeleteCompletedDownloads
         )
         settingsStore.restoreFromBackup(merged)
         logStore.add("CONFIG", "Kayıtlı Telegram yapılandırması otomatik yedekten geri yüklendi.")

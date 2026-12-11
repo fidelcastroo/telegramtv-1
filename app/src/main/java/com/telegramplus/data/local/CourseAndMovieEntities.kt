@@ -392,8 +392,8 @@ interface MovieDao {
     @Query("UPDATE movies SET posterUriOrUrl = :posterUriOrUrl WHERE id = :movieId")
     suspend fun updateMoviePoster(movieId: String, posterUriOrUrl: String?)
 
-    @Query("UPDATE movies SET shaderSharpnessLevel = :level WHERE id = :movieId")
-    suspend fun updateMovieSharpness(movieId: String, level: Int)
+    @Query("UPDATE movies SET durationMs = :durationMs WHERE id = :movieId")
+    suspend fun updateMovieDuration(movieId: String, durationMs: Long)
 
     @Query("DELETE FROM movies WHERE id = :movieId")
     suspend fun deleteMovieById(movieId: String)

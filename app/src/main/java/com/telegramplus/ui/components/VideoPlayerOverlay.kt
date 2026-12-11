@@ -100,8 +100,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.telegramplus.TelegramTvApplication
 import com.telegramplus.media.CinematicSharpenEffect
-import com.telegramplus.media.SharpnessMode
+import com.telegramplus.media.DriveMediaCache
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -172,6 +173,7 @@ fun VideoPlayerOverlay(
     onOpenCastDialog: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onAutoSwitchToAudio: ((positionMs: Long) -> Unit)? = null,
+    onPlaybackCompletedAutoDelete: () -> Unit = {},
     onDownload: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -215,8 +217,9 @@ fun VideoPlayerOverlay(
     var episodeMenuExpanded by remember { mutableStateOf(false) }
     var isScreenLocked by remember { mutableStateOf(false) }
     var settingsDrawerOpen by remember { mutableStateOf(false) }
-    var sharpnessMode by remember { mutableStateOf(SharpnessMode.BALANCED) }
     var episodeAutoCompletedId by remember { mutableStateOf<String?>(null) }
+    var completedAutoDeleteFired by remember(file.id, activeVirtualEpisode?.id) { mutableStateOf(false) }
+    var lowerThirdBadgeVisible by remember { mutableStateOf(false) }
     var subtitlePanelOpen by remember { mutableStateOf(false) }
     var subtitlesEnabled by remember { mutableStateOf(true) }
     var subtitleOffsetMs by remember { mutableLongStateOf(0L) }
@@ -234,9 +237,8 @@ fun VideoPlayerOverlay(
     val bandwidthMeter = remember(context) {
         Media3PlayerFactory.createBandwidthMeter(context)
     }
-    var preferredQualityId by remember { mutableStateOf("auto") }
     val trackSelector = remember(file.id) {
-        Media3PlayerFactory.createAdaptiveTrackSelector(context, preferredQualityId)
+        Media3PlayerFactory.createAdaptiveTrackSelector(context)
     }
 
     LaunchedEffect(systemBrightnessBannerVisible) {
@@ -302,6 +304,7 @@ fun VideoPlayerOverlay(
             .build()
             .apply {
                 Media3PlayerFactory.configureAudioStability(this, isVideo = true)
+                setVideoEffects(listOf(CinematicSharpenEffect()))
                 setMediaItem(buildMediaItem(initialStreamUrl, linkedSubtitleVtt, 0L))
                 if (resolvedInitialPos > 0L && !isLiveStream) {
                     seekTo(resolvedInitialPos)
@@ -309,10 +312,6 @@ fun VideoPlayerOverlay(
                 prepare()
                 playWhenReady = true
             }
-    }
-
-    LaunchedEffect(preferredQualityId, exoPlayer) {
-        Media3PlayerFactory.applyQualityConstraintToPlayer(exoPlayer, preferredQualityId, context)
     }
 
     var lastSwitchedEpId by remember(file.id) { mutableStateOf(activeVirtualEpisode?.id) }
@@ -370,6 +369,15 @@ fun VideoPlayerOverlay(
             val resumePos = exoPlayer.currentPosition.coerceAtLeast(currentPosMs)
             errorText = null
             isBuffering = true
+            DriveMediaCache.invalidateStreamCache(
+                context = context,
+                streamUrl = activeStreamUrl,
+                customCacheKey = "tg_vid_${file.id}"
+            )
+            (context.applicationContext as? TelegramTvApplication)
+                ?.container
+                ?.streamProxyServer
+                ?.invalidateStreamByUrl(activeStreamUrl)
             val refreshed = runCatching { onRefreshStreamUrl?.invoke() }.getOrNull()
             val targetUrl = refreshed?.takeIf { it.isNotBlank() } ?: activeStreamUrl
             activeStreamUrl = targetUrl
@@ -478,6 +486,22 @@ fun VideoPlayerOverlay(
                     checkAudioOnlyTracksAndHandoff()
                 } else if (playbackState == Player.STATE_BUFFERING && recoveryStatusText == null) {
                     recoveryStatusText = if (isTelegramMedia) "İlk veri tamponu bekleniyor..." else "Akış hazırlanıyor..."
+                } else if (playbackState == Player.STATE_ENDED) {
+                    val dur = exoPlayer.duration.coerceAtLeast(durationMs)
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(currentPosMs)
+                    if (!isLiveStream && dur > 30_000L && pos < dur - 15_000L &&
+                        autoRecoverAttempts < Media3PlayerFactory.MAX_AUTO_RECOVER_ATTEMPTS
+                    ) {
+                        autoRecoverAttempts++
+                        recoveryStatusText = "Akış kesildi, kaldığı yerden yenileniyor ($autoRecoverAttempts/${Media3PlayerFactory.MAX_AUTO_RECOVER_ATTEMPTS})..."
+                        pendingAutoRetryToken++
+                    } else if (!isLiveStream && dur > 0L) {
+                        onSavePlaybackProgress(dur, dur)
+                        if (!completedAutoDeleteFired) {
+                            completedAutoDeleteFired = true
+                            onPlaybackCompletedAutoDelete()
+                        }
+                    }
                 }
             }
 
@@ -568,9 +592,12 @@ fun VideoPlayerOverlay(
                         val raw = exoPlayer.currentPosition + deltaMs
                         if (durationMs > 0L) raw.coerceAtMost(durationMs) else raw
                     }
+                    autoRecoverAttempts = 0
                     seekResetToken++
                     exoPlayer.seekTo(target)
                     currentPosMs = target
+                    onSavePlaybackProgress(target, durationMs)
+                    win?.let { onSaveVirtualEpisodeProgress(it.episodeId, target.coerceIn(it.startMs, it.endMs)) }
                 }
             )
         )
@@ -601,8 +628,16 @@ fun VideoPlayerOverlay(
                         onMarkVirtualEpisodeWatched(win.episodeId, true)
                         onSaveVirtualEpisodeProgress(win.episodeId, win.endMs)
                     }
+                    if (!completedAutoDeleteFired) {
+                        completedAutoDeleteFired = true
+                        onPlaybackCompletedAutoDelete()
+                    }
                     controlsVisible = true
                 }
+            }
+            if (!isLiveStream && epWindow == null && durationMs > 30_000L && pos >= (durationMs * 0.985).toLong() && !completedAutoDeleteFired) {
+                completedAutoDeleteFired = true
+                onPlaybackCompletedAutoDelete()
             }
             tick++
             if (tick % 6 == 0 && exoPlayer.isPlaying && pos > 0L) {
@@ -698,9 +733,12 @@ fun VideoPlayerOverlay(
                         val raw = exoPlayer.currentPosition + deltaMs
                         if (durationMs > 0L) raw.coerceIn(0L, durationMs) else raw.coerceAtLeast(0L)
                     }
+                    autoRecoverAttempts = 0
                     seekResetToken++
                     exoPlayer.seekTo(target)
                     currentPosMs = target
+                    onSavePlaybackProgress(target, durationMs)
+                    win?.let { onSaveVirtualEpisodeProgress(it.episodeId, target.coerceIn(it.startMs, it.endMs)) }
                 }
             },
             isPipMode = isInPipMode,
@@ -722,7 +760,18 @@ fun VideoPlayerOverlay(
 
         TelegramTvVideoWatermarkOverlay(
             title = activeVirtualEpisode?.title ?: file.name,
-            isInPipMode = isInPipMode
+            isInPipMode = isInPipMode,
+            showBottomTitle = !lowerThirdBadgeVisible
+        )
+
+        EpisodeTransitionLowerThirdBadge(
+            episodeKey = activeVirtualEpisode?.id ?: file.id,
+            episodeLabel = activeVirtualEpisode?.let {
+                "BÖLÜM ${it.episodeNumber} / ${virtualEpisodes.size.coerceAtLeast(1)}"
+            },
+            title = activeVirtualEpisode?.title ?: file.name,
+            isInPipMode = isInPipMode,
+            onVisibilityChanged = { lowerThirdBadgeVisible = it }
         )
 
         LaunchedEffect(activeWatchParty?.positionMs, activeWatchParty?.isPlaying) {
@@ -1259,9 +1308,12 @@ fun VideoPlayerOverlay(
                                 if (epWindow != null && !epWindow.isAtOrPastEnd(t, toleranceMs = 200L)) {
                                     episodeAutoCompletedId = null
                                 }
+                                autoRecoverAttempts = 0
                                 seekResetToken++
                                 exoPlayer.seekTo(t)
                                 currentPosMs = t
+                                onSavePlaybackProgress(t, durationMs)
+                                epWindow?.let { onSaveVirtualEpisodeProgress(it.episodeId, t.coerceIn(it.startMs, it.endMs)) }
                             },
                             modifier = Modifier
                                 .size(52.dp)
@@ -1312,6 +1364,7 @@ fun VideoPlayerOverlay(
                         IconButton(
                             onClick = {
                                 val win = epWindow
+                                autoRecoverAttempts = 0
                                 if (win != null) {
                                     val t = win.clampAbsoluteSeek(exoPlayer.currentPosition + 10_000L)
                                     if (win.isAtOrPastEnd(t, toleranceMs = 150L)) {
@@ -1325,17 +1378,24 @@ fun VideoPlayerOverlay(
                                             onMarkVirtualEpisodeWatched(win.episodeId, true)
                                             onSaveVirtualEpisodeProgress(win.episodeId, win.endMs)
                                         }
+                                        if (!completedAutoDeleteFired) {
+                                            completedAutoDeleteFired = true
+                                            onPlaybackCompletedAutoDelete()
+                                        }
                                     } else {
                                         seekResetToken++
                                         exoPlayer.seekTo(t)
                                         currentPosMs = t
+                                        onSaveVirtualEpisodeProgress(win.episodeId, t)
                                     }
+                                    onSavePlaybackProgress(currentPosMs, durationMs)
                                 } else {
                                     val target = exoPlayer.currentPosition + 10_000L
                                     val clamped = if (durationMs > 0L) target.coerceAtMost(durationMs) else target
                                     seekResetToken++
                                     exoPlayer.seekTo(clamped)
                                     currentPosMs = clamped
+                                    onSavePlaybackProgress(clamped, durationMs)
                                 }
                             },
                             modifier = Modifier
@@ -1418,6 +1478,7 @@ fun VideoPlayerOverlay(
                             },
                             onValueChangeFinished = {
                                 val win = epWindow
+                                autoRecoverAttempts = 0
                                 if (win != null) {
                                     val target = win.absoluteTargetFromFraction(seekSliderFraction)
                                     val wasPlaying = exoPlayer.playWhenReady
@@ -1432,12 +1493,14 @@ fun VideoPlayerOverlay(
                                             onMarkVirtualEpisodeWatched(win.episodeId, true)
                                         }
                                         onSaveVirtualEpisodeProgress(win.episodeId, win.endMs)
+                                        onSavePlaybackProgress(win.endMs, durationMs)
                                     } else {
                                         episodeAutoCompletedId = null
                                         exoPlayer.seekTo(target)
                                         exoPlayer.playWhenReady = wasPlaying
                                         currentPosMs = target
                                         onSaveVirtualEpisodeProgress(win.episodeId, target)
+                                        onSavePlaybackProgress(target, durationMs)
                                     }
                                 } else {
                                     val target = (seekSliderFraction * safeDuration).toLong()
@@ -1446,6 +1509,7 @@ fun VideoPlayerOverlay(
                                     exoPlayer.seekTo(target)
                                     exoPlayer.playWhenReady = wasPlaying
                                     currentPosMs = target
+                                    onSavePlaybackProgress(target, durationMs)
                                 }
                                 isSeeking = false
                             },
@@ -1605,32 +1669,6 @@ fun VideoPlayerOverlay(
                             ),
                             selectedValue = subtitlesEnabled,
                             onSelect = { subtitlesEnabled = it }
-                        )
-
-                        // GÖRÜNTÜ NETLİĞİ
-                        SettingsSegmentedPillRow(
-                            title = "GÖRÜNTÜ NETLİĞİ",
-                            options = listOf(
-                                SharpnessMode.OFF to "Kapalı",
-                                SharpnessMode.BALANCED to "Dengeli",
-                                SharpnessMode.HIGH to "Yüksek"
-                            ),
-                            selectedValue = sharpnessMode,
-                            onSelect = { sharpnessMode = it }
-                        )
-
-                        // AKILLI AKIŞ KALİTESİ (ABR Cap)
-                        SettingsSegmentedPillRow(
-                            title = "AKILLI AKIŞ KALİTESİ",
-                            options = listOf(
-                                "auto" to "Oto",
-                                "1080p" to "1080p",
-                                "720p" to "720p",
-                                "480p" to "480p",
-                                "360p" to "360p"
-                            ),
-                            selectedValue = preferredQualityId,
-                            onSelect = { preferredQualityId = it }
                         )
 
                         // Subtitle Sync / Settings Button

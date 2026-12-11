@@ -159,6 +159,9 @@ interface OfflineVaultDao {
     @Query("SELECT * FROM offline_vault_items WHERE sourceCloud = :sourceCloud AND sourceFileId = :sourceFileId LIMIT 1")
     suspend fun getBySource(sourceCloud: String, sourceFileId: String): OfflineVaultEntity?
 
+    @Query("SELECT * FROM offline_vault_items WHERE sourceFileId IN (:sourceFileIds)")
+    suspend fun getBySourceFileIds(sourceFileIds: List<String>): List<OfflineVaultEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: OfflineVaultEntity)
 
@@ -261,5 +264,34 @@ class OfflineVaultManager(
 
     suspend fun getById(id: String): OfflineVaultEntity? = withContext(Dispatchers.IO) {
         dao.getById(id)
+    }
+
+    suspend fun deleteCachedMediaBySourceIds(sourceFileIds: List<String>): List<String> = withContext(Dispatchers.IO) {
+        val cleanIds = sourceFileIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanIds.isEmpty()) return@withContext emptyList()
+        val matched = dao.getBySourceFileIds(cleanIds)
+        val deletedNames = mutableListOf<String>()
+        matched.forEach { entity ->
+            runCatching {
+                val f = File(entity.localFilePath)
+                if (f.exists()) f.delete()
+                val partFile = File("${entity.localFilePath}.part")
+                if (partFile.exists()) partFile.delete()
+            }
+            dao.deleteById(entity.id)
+            deletedNames.add(entity.fileName)
+        }
+        cleanIds.forEach { idKey ->
+            runCatching {
+                val part = File(vaultDir, "$idKey.mp4.part")
+                if (part.exists()) part.delete()
+                val direct = File(vaultDir, "$idKey.mp4")
+                if (direct.exists()) {
+                    direct.delete()
+                    if (!deletedNames.contains(direct.name)) deletedNames.add(direct.name)
+                }
+            }
+        }
+        deletedNames
     }
 }

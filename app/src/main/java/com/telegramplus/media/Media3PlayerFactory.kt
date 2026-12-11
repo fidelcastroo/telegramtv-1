@@ -59,14 +59,13 @@ object Media3PlayerFactory {
     }
 
     fun createAdaptiveTrackSelector(
-        context: Context,
-        preferredQualityId: String = "auto"
+        context: Context
     ): DefaultTrackSelector {
         val adaptiveFactory = AdaptiveTrackSelection.Factory(
             6_000, // minDurationForQualityIncreaseMs
             12_000, // maxDurationForQualityDecreaseMs
             15_000, // minDurationToRetainAfterDiscardMs
-            0.72f // bandwidthFraction: aggressive down-switch on weak links
+            0.78f
         )
         val hwProfile = PlayerQualityHelper.detectHardwareVideoProfile(context)
         return DefaultTrackSelector(context.applicationContext, adaptiveFactory).apply {
@@ -74,48 +73,11 @@ object Media3PlayerFactory {
                 .setAllowVideoMixedMimeTypeAdaptiveness(true)
                 .setAllowVideoNonSeamlessAdaptiveness(true)
                 .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                .setForceHighestSupportedBitrate(false)
                 .setForceLowestBitrate(false)
-            applyQualityConstraint(builder, preferredQualityId, hwProfile)
+                .setMaxVideoSize(hwProfile.maxWidth, hwProfile.maxHeight)
+                .setMaxVideoFrameRate(hwProfile.maxFps)
             setParameters(builder.build())
-        }
-    }
-
-    fun applyQualityConstraintToPlayer(
-        player: ExoPlayer,
-        qualityId: String,
-        context: Context? = null
-    ) {
-        val hwProfile = context?.let { PlayerQualityHelper.detectHardwareVideoProfile(it) }
-        val builder = player.trackSelectionParameters.buildUpon()
-        applyQualityConstraint(builder, qualityId, hwProfile)
-        player.trackSelectionParameters = builder.build()
-    }
-
-    private fun applyQualityConstraint(
-        builder: TrackSelectionParameters.Builder,
-        qualityId: String,
-        hwProfile: HardwareVideoProfile? = null
-    ) {
-        val maxW = hwProfile?.maxWidth ?: 3840
-        val maxH = hwProfile?.maxHeight ?: 2160
-        val maxFps = hwProfile?.maxFps ?: 60
-        when (qualityId.lowercase()) {
-            "1080p" -> builder.setMaxVideoSize(minOf(1920, maxW), minOf(1080, maxH))
-                .setMaxVideoFrameRate(maxFps)
-            "720p" -> builder.setMaxVideoSize(minOf(1280, maxW), minOf(720, maxH))
-                .setMaxVideoFrameRate(maxFps)
-            "480p" -> builder.setMaxVideoSize(minOf(854, maxW), minOf(480, maxH))
-                .setMaxVideoFrameRate(maxFps)
-            "360p" -> builder.setMaxVideoSize(minOf(640, maxW), minOf(360, maxH))
-                .setMaxVideoFrameRate(maxFps)
-            else -> {
-                if (hwProfile != null) {
-                    builder.setMaxVideoSize(hwProfile.maxWidth, hwProfile.maxHeight)
-                        .setMaxVideoFrameRate(hwProfile.maxFps)
-                } else {
-                    builder.clearVideoSizeConstraints()
-                }
-            }
         }
     }
 

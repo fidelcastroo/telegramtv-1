@@ -231,6 +231,28 @@ class LocalStreamProxyServer(
         return "http://127.0.0.1:$listenPort/stream/$key?token=$sessionToken"
     }
 
+    fun invalidateStreamCache(fileId: String, globalOffset: Long = -1L, lengthBytes: Long = 2L * 1024L * 1024L) {
+        if (fileId.isBlank()) return
+        if (globalOffset < 0L) {
+            readAheadCache.invalidateFile(fileId)
+        } else {
+            readAheadCache.invalidateRange(fileId, globalOffset, lengthBytes)
+        }
+        activePrefetchKeys.removeIf { it.startsWith("$fileId#") }
+    }
+
+    fun invalidateStreamByUrl(streamUrl: String?) {
+        if (streamUrl.isNullOrBlank()) return
+        val path = streamUrl.substringBefore('?').substringAfter("://", "")
+        val segments = path.substringAfter('/', "").split('/').filter { it.isNotEmpty() }
+        val fileId = when {
+            segments.size >= 2 && segments[0] == "stream" -> segments[1]
+            segments.size >= 3 && (segments[0] == "stream" || segments[0] == "tg") -> segments[2]
+            else -> null
+        } ?: return
+        invalidateStreamCache(fileId)
+    }
+
     private suspend fun handleClientSocket(socket: Socket) {
         socket.use { client ->
             try {
@@ -554,6 +576,8 @@ class LocalStreamProxyServer(
                 var remainingInSlice = slice.bytesToRead
                 var tdFileResolved: org.drinkless.tdlib.TdApi.File? = null
                 var effectiveChunkTotalSize = chunkTotalSize
+                var zeroProgressLoops = 0
+                var stallRecoveryRefreshes = 0
 
                 while (running.get() && remainingInSlice > 0L) {
                     val currentGlobalOffset = chunkGlobalStart + cursorInChunk
@@ -569,6 +593,7 @@ class LocalStreamProxyServer(
                         val readLen = cachedBytes.size.toLong()
                         cursorInChunk += readLen
                         remainingInSlice -= readLen
+                        zeroProgressLoops = 0
                         continue
                     }
 
@@ -609,6 +634,7 @@ class LocalStreamProxyServer(
                         )
                     } catch (t: Throwable) {
                         if (!clientDisconnected.get() && running.get()) {
+                            readAheadCache.invalidateRange(vfsFile.fileId, currentGlobalOffset, windowLimit)
                             val reResolved = runCatching {
                                 TdLibManager.resolveDocumentFile(
                                     chatId = vfsFile.channelId,
@@ -617,18 +643,25 @@ class LocalStreamProxyServer(
                                     cachedTdFileId = 0
                                 )
                             }.getOrNull()
-                            if (reResolved != null && reResolved.id != tdFile.id) {
-                                if (acquiredTdFileIds.remove(tdFile.id)) {
-                                    TdLibManager.releaseStreamReader(tdFile.id)
+                            if (reResolved != null) {
+                                if (reResolved.id != tdFile.id) {
+                                    if (acquiredTdFileIds.remove(tdFile.id)) {
+                                        TdLibManager.releaseStreamReader(tdFile.id)
+                                    }
+                                    tdFileResolved = reResolved
+                                    if (acquiredTdFileIds.add(reResolved.id)) {
+                                        TdLibManager.acquireStreamReader(reResolved.id)
+                                    }
+                                    if (chunk.rowId > 0L) {
+                                        repo.updateChunkTdFileId(chunk.rowId, reResolved.id)
+                                    }
+                                } else {
+                                    tdFileResolved = reResolved
                                 }
-                                tdFileResolved = reResolved
-                                if (acquiredTdFileIds.add(reResolved.id)) {
-                                    TdLibManager.acquireStreamReader(reResolved.id)
+                                if (stallRecoveryRefreshes < 3) {
+                                    stallRecoveryRefreshes++
+                                    continue
                                 }
-                                if (chunk.rowId > 0L) {
-                                    repo.updateChunkTdFileId(chunk.rowId, reResolved.id)
-                                }
-                                continue
                             }
                         }
                         throw t
@@ -649,7 +682,34 @@ class LocalStreamProxyServer(
                     val diskDlStart = if (local.isDownloadingCompleted) 0L else local.downloadOffset
                     val availableBytesInWindow = (diskAvailEnd - cursorInChunk).coerceAtMost(remainingInSlice)
                     if (availableBytesInWindow <= 0L || !diskFile.exists() || diskFile.length() <= cursorInChunk) {
-                        delay(150L)
+                        zeroProgressLoops++
+                        if (zeroProgressLoops >= 6) {
+                            zeroProgressLoops = 0
+                            readAheadCache.invalidateRange(vfsFile.fileId, currentGlobalOffset, READ_AHEAD_BLOCK_BYTES * 2L)
+                            if (stallRecoveryRefreshes >= 4) {
+                                throw IOException("TDLib akışı ilerlemedi, taze bağlantı gerekiyor (offset=$currentGlobalOffset)")
+                            }
+                            stallRecoveryRefreshes++
+                            if (acquiredTdFileIds.remove(tdFile.id)) {
+                                TdLibManager.releaseStreamReader(tdFile.id)
+                            }
+                            tdFileResolved = TdLibManager.resolveDocumentFile(
+                                chatId = vfsFile.channelId,
+                                tdMessageId = chunk.tdMessageId,
+                                remoteFileId = chunk.telegramFileId,
+                                cachedTdFileId = 0
+                            ).also { fresh ->
+                                if (acquiredTdFileIds.add(fresh.id)) {
+                                    TdLibManager.acquireStreamReader(fresh.id)
+                                }
+                                if (fresh.id != chunk.tdFileId && chunk.rowId > 0L) {
+                                    repo.updateChunkTdFileId(chunk.rowId, fresh.id)
+                                }
+                            }
+                            logStore.add("PROXY", "Akış duraklaması algılandı, TDLib file_reference yenilendi (offset=$currentGlobalOffset)")
+                        } else {
+                            delay(150L)
+                        }
                         continue
                     }
 
@@ -684,8 +744,36 @@ class LocalStreamProxyServer(
                         }
                     }
                     if (streamedNow == 0L) {
-                        delay(150L)
+                        zeroProgressLoops++
+                        if (zeroProgressLoops >= 6) {
+                            zeroProgressLoops = 0
+                            readAheadCache.invalidateRange(vfsFile.fileId, currentGlobalOffset, READ_AHEAD_BLOCK_BYTES * 2L)
+                            if (stallRecoveryRefreshes >= 4) {
+                                throw IOException("TDLib dosyası okunamadı, yeniden bağlanılıyor (offset=$currentGlobalOffset)")
+                            }
+                            stallRecoveryRefreshes++
+                            if (acquiredTdFileIds.remove(tdFile.id)) {
+                                TdLibManager.releaseStreamReader(tdFile.id)
+                            }
+                            tdFileResolved = TdLibManager.resolveDocumentFile(
+                                chatId = vfsFile.channelId,
+                                tdMessageId = chunk.tdMessageId,
+                                remoteFileId = chunk.telegramFileId,
+                                cachedTdFileId = 0
+                            ).also { fresh ->
+                                if (acquiredTdFileIds.add(fresh.id)) {
+                                    TdLibManager.acquireStreamReader(fresh.id)
+                                }
+                                if (fresh.id != chunk.tdFileId && chunk.rowId > 0L) {
+                                    repo.updateChunkTdFileId(chunk.rowId, fresh.id)
+                                }
+                            }
+                        } else {
+                            delay(150L)
+                        }
                     } else {
+                        zeroProgressLoops = 0
+                        stallRecoveryRefreshes = 0
                         output.flush()
                     }
                 }
@@ -879,6 +967,23 @@ class LocalStreamProxyServer(
                 perFile[blockOffset] = data
             }
             ringBlocks[fileId to blockOffset] = data
+        }
+
+        fun invalidateRange(fileId: String, globalOffset: Long, lengthBytes: Long) = synchronized(lock) {
+            if (lengthBytes <= 0L) return@synchronized
+            val startBlock = (globalOffset.coerceAtLeast(0L) / READ_AHEAD_BLOCK_BYTES) * READ_AHEAD_BLOCK_BYTES
+            val endBlock = ((globalOffset.coerceAtLeast(0L) + lengthBytes) / READ_AHEAD_BLOCK_BYTES) * READ_AHEAD_BLOCK_BYTES
+            var block = startBlock
+            while (block <= endBlock) {
+                ringBlocks.remove(fileId to block)
+                pinnedHeadTail[fileId]?.remove(block)
+                block += READ_AHEAD_BLOCK_BYTES
+            }
+        }
+
+        fun invalidateFile(fileId: String) = synchronized(lock) {
+            ringBlocks.keys.removeIf { it.first == fileId }
+            pinnedHeadTail.remove(fileId)
         }
 
         fun clear() = synchronized(lock) {

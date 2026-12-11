@@ -180,7 +180,7 @@ data class SyncProgressBundleDto(
 data class SyncPrefsDto(
     val activeProfileId: String = ProfileConstraints.DEFAULT_PROFILE_ID,
     val catalogRowOrderCsv: String = "",
-    val preferredVideoQualityId: String = "auto",
+    val autoDeleteCompletedDownloads: Boolean = true,
     val themeMode: String = AppThemeMode.AMOLED.name,
     val subtitleFontSizeScale: Float = 1.0f,
     val audioEnhancementMode: String = AudioEnhancementMode.MEDIUM.name
@@ -470,6 +470,14 @@ class FirebaseCloudSyncManager(
     }
 
     init {
+        scope.launch {
+            val savedSyncMs = runCatching { settingsStore.current().lastCloudSyncAtMs }.getOrDefault(0L)
+            if (savedSyncMs > 0L) {
+                _syncStatus.update { cur ->
+                    if (cur.lastSyncedAtMs == null) cur.copy(lastSyncedAtMs = savedSyncMs) else cur
+                }
+            }
+        }
         val firebaseAuth = auth
         val active = firebaseAuth?.currentUser?.toGoogleAuthUser()
         if (active != null) {
@@ -597,7 +605,7 @@ class FirebaseCloudSyncManager(
                     ?: throw IllegalStateException("Hesap oluşturulamadı.")
                 persistSessionLock(mapped)
                 _currentUser.value = mapped
-                runCatching { backupToCloudNow(silent = true) }
+                runCatching { restoreFromCloud(silent = false) }
                 _syncStatus.update { it.copy(isAuthBusy = false, error = null) }
                 logStore.add("AUTH", "Yeni hesap oluşturuldu: ${mapped.email}")
                 Result.success(mapped)
@@ -859,7 +867,7 @@ class FirebaseCloudSyncManager(
                 val prefsDto = SyncPrefsDto(
                     activeProfileId = settings.activeProfileId,
                     catalogRowOrderCsv = settings.catalogRowOrderCsv,
-                    preferredVideoQualityId = settings.preferredVideoQualityId,
+                    autoDeleteCompletedDownloads = settings.autoDeleteCompletedDownloads,
                     themeMode = settings.themeMode.name,
                     subtitleFontSizeScale = settings.subtitleFontSizeScale,
                     audioEnhancementMode = settings.audioEnhancementMode.name
@@ -1098,6 +1106,7 @@ class FirebaseCloudSyncManager(
                 }
 
                 val now = System.currentTimeMillis()
+                runCatching { settingsStore.setLastCloudSyncAtMs(now) }
                 _syncStatus.update { it.copy(isSyncing = false, lastSyncedAtMs = now, error = null) }
                 if (!silent) {
                     logStore.add("SYNC", "Tüm profiller, kurslar, filmler, listeler ve Telegram oturumu buluta yedeklendi")
@@ -1105,7 +1114,7 @@ class FirebaseCloudSyncManager(
                 Result.success(Unit)
             } catch (e: Exception) {
                 val msg = FirebaseErrorUtils.handleFirestoreError(e, OperationType.WRITE, statePath)
-                _syncStatus.update { it.copy(isSyncing = false, error = if (silent) null else msg) }
+                _syncStatus.update { it.copy(isSyncing = false, error = msg) }
                 Result.failure(e)
             }
         }
@@ -1124,15 +1133,23 @@ class FirebaseCloudSyncManager(
             try {
                 val syncCol = db.collection("users").document(uid).collection("sync")
                 val stateSnap = syncCol.document("state").get().await()
-                val librarySnap = runCatching { syncCol.document("library").get().await() }.getOrNull()
-                val telegramSnap = runCatching { syncCol.document("telegram").get().await() }.getOrNull()
+                val librarySnap = syncCol.document("library").get().await()
+                val telegramSnap = syncCol.document("telegram").get().await()
 
                 if (!stateSnap.exists() &&
-                    librarySnap?.exists() != true &&
-                    telegramSnap?.exists() != true
+                    !librarySnap.exists() &&
+                    !telegramSnap.exists()
                 ) {
+                    val hasLocalUserData = database.profileDao().getAllProfiles().isNotEmpty() ||
+                        database.courseDao().getAllCourses().isNotEmpty() ||
+                        database.movieDao().getAllMovies().isNotEmpty() ||
+                        database.movieDao().getAllWatchedArchive().isNotEmpty() ||
+                        database.telegramVfsDao().getAllFilesSnapshot().isNotEmpty() ||
+                        settingsStore.current().isTelegramConnected
                     _syncStatus.update { it.copy(isSyncing = false, error = null) }
-                    scope.launch { backupToCloudNow(silent = true) }
+                    if (hasLocalUserData) {
+                        scope.launch { backupToCloudNow(silent = true) }
+                    }
                     return@withContext Result.success(false)
                 }
 
@@ -1300,7 +1317,7 @@ class FirebaseCloudSyncManager(
                         val merged = cur.copy(
                             activeProfileId = remotePrefs.activeProfileId.ifBlank { cur.activeProfileId },
                             catalogRowOrderCsv = remotePrefs.catalogRowOrderCsv.ifBlank { cur.catalogRowOrderCsv },
-                            preferredVideoQualityId = remotePrefs.preferredVideoQualityId.ifBlank { cur.preferredVideoQualityId },
+                            autoDeleteCompletedDownloads = remotePrefs.autoDeleteCompletedDownloads,
                             themeMode = AppThemeMode.AMOLED,
                             subtitleFontSizeScale = remotePrefs.subtitleFontSizeScale.coerceIn(0.75f, 1.75f),
                             audioEnhancementMode = AudioEnhancementMode.DOLBY_ATMOS
@@ -1310,7 +1327,7 @@ class FirebaseCloudSyncManager(
                 }
 
                 // 2. Merge 'library'
-                val libPayloadStr = librarySnap?.takeIf { it.exists() }?.getString("payloadJson").orEmpty()
+                val libPayloadStr = librarySnap.takeIf { it.exists() }?.getString("payloadJson").orEmpty()
                 if (libPayloadStr.isNotBlank()) {
                     val lib = runCatching { libraryBundleAdapter.fromJson(libPayloadStr) }.getOrNull()
                     if (lib != null) {
@@ -1502,7 +1519,7 @@ class FirebaseCloudSyncManager(
                 }
 
                 // 3. Merge 'telegram'
-                val tgPayloadStr = telegramSnap?.takeIf { it.exists() }?.getString("payloadJson").orEmpty()
+                val tgPayloadStr = telegramSnap.takeIf { it.exists() }?.getString("payloadJson").orEmpty()
                 if (tgPayloadStr.isNotBlank()) {
                     val tg = runCatching { telegramBundleAdapter.fromJson(tgPayloadStr) }.getOrNull()
                     if (tg != null) {
@@ -1582,6 +1599,7 @@ class FirebaseCloudSyncManager(
                 }
 
                 val now = System.currentTimeMillis()
+                runCatching { settingsStore.setLastCloudSyncAtMs(now) }
                 _syncStatus.update { it.copy(isSyncing = false, lastSyncedAtMs = now, error = null) }
                 if (!silent) {
                     logStore.add("SYNC", "Bulut verileri başarıyla birleştirilip eşitlendi")
@@ -1589,7 +1607,7 @@ class FirebaseCloudSyncManager(
                 Result.success(true)
             } catch (e: Exception) {
                 val msg = FirebaseErrorUtils.handleFirestoreError(e, OperationType.GET, statePath)
-                _syncStatus.update { it.copy(isSyncing = false, error = if (silent) null else msg) }
+                _syncStatus.update { it.copy(isSyncing = false, error = msg) }
                 Result.failure(e)
             }
         }

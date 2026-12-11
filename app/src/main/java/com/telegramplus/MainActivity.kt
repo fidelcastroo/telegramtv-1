@@ -521,6 +521,8 @@ private fun TelegramTvRootApp(
     val onlineSubSearch by mediaViewModel.onlineSubSearch.collectAsStateWithLifecycle()
     val activeCourseSession by mediaViewModel.activeCourseSession.collectAsStateWithLifecycle()
     val activeMovieSession by mediaViewModel.activeMovieSession.collectAsStateWithLifecycle()
+    val episodeDownloadProgress by mediaViewModel.episodeDownloadProgress.collectAsStateWithLifecycle()
+    val appContainer = (context.applicationContext as TelegramTvApplication).container
 
     var showSetupGuide by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
@@ -611,6 +613,12 @@ private fun TelegramTvRootApp(
 
     LaunchedEffect(Unit) {
         mediaViewModel.messages.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        appContainer.autoDeleteToastEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
     }
@@ -807,12 +815,15 @@ private fun TelegramTvRootApp(
                                     onClearVirtualEpisodes = mediaViewModel::clearMovieVirtualEpisodes,
                                     onUpdateVirtualEpisodeMeta = mediaViewModel::updateVirtualEpisodeMeta,
                                     onMarkVirtualEpisodeWatched = mediaViewModel::markVirtualEpisodeWatched,
-                                    onSetSharpnessLevel = mediaViewModel::setMovieSharpnessLevel,
                                     onPlayMovie = mediaViewModel::playMovie,
                                     onDeleteMovie = mediaViewModel::deleteMovie,
                                     onAddToWatchedArchive = mediaViewModel::addMovieToWatchedArchive,
                                     onAddManualWatchedArchive = mediaViewModel::addManualWatchedArchive,
                                     onRemoveFromWatchedArchive = mediaViewModel::removeFromWatchedArchive,
+                                    episodeDownloadProgress = episodeDownloadProgress,
+                                    onProbeMovieDuration = mediaViewModel::probeAndSaveMovieDuration,
+                                    onDownloadVirtualEpisode = mediaViewModel::downloadVirtualEpisode,
+                                    onCancelVirtualEpisodeDownload = mediaViewModel::cancelVirtualEpisodeDownload,
                                     onDownloadTelegramFile = viewModel::downloadTelegramFileIdToVault,
                                     onCancelDownloadFile = viewModel::cancelActiveDownloadForFile,
                                     onAddMovieToPlaylist = { m -> mediaViewModel.openPlaylistPickerForMovie(m) }
@@ -898,7 +909,9 @@ private fun TelegramTvRootApp(
                                     googleUser = googleUser,
                                     cloudSyncStatus = cloudSyncStatus,
                                     onSwitchProfile = onSwitchProfile,
-                                    onSignOutGoogle = viewModel::signOutGoogle
+                                    onSignOutGoogle = viewModel::signOutGoogle,
+                                    onSyncCloudNow = viewModel::syncCloudNow,
+                                    onToggleAutoDeleteCompleted = viewModel::setAutoDeleteCompletedDownloads
                                 )
                             }
 
@@ -1125,6 +1138,9 @@ private fun TelegramTvRootApp(
                 onAutoSwitchToAudio = { posMs ->
                     viewModel.handOffActiveVideoToAudio(activeVideo, videoCustomUrl, posMs)
                 },
+                onPlaybackCompletedAutoDelete = {
+                    viewModel.handleExplorerMediaAutoDelete(activeVideo.id)
+                },
                 onDownload = { viewModel.requestDownloadMedia(activeVideo) },
                 onClose = viewModel::closeVideoPlayer
             )
@@ -1147,6 +1163,9 @@ private fun TelegramTvRootApp(
                             durationMs = dur
                         )
                     }
+                },
+                onPlaybackCompletedAutoDelete = {
+                    viewModel.handleExplorerMediaAutoDelete(activeAudio.id)
                 },
                 onClose = viewModel::closeAudioPlayer
             )
@@ -1213,6 +1232,9 @@ private fun TelegramTvRootApp(
                     }
                 },
                 onRefreshStreamUrl = mediaViewModel::refreshActiveCourseStreamUrl,
+                onPlaybackCompletedAutoDelete = { lessonId ->
+                    mediaViewModel.handleCourseLessonAutoDelete(lessonId)
+                },
                 onClose = mediaViewModel::closeCourseVideoPlayer
             )
         }
@@ -1239,7 +1261,6 @@ private fun TelegramTvRootApp(
                 isInPipMode = isInPipMode,
                 onSaveProgress = mediaViewModel::saveMovieProgress,
                 onSaveEpisodeProgress = mediaViewModel::saveVirtualEpisodeProgress,
-                onSetSharpnessLevel = mediaViewModel::setMovieSharpnessLevel,
                 onUpdateSubtitleAppearance = mediaViewModel::updateMovieSubtitleAppearance,
                 onSetSubtitleEnabled = mediaViewModel::setMovieSubtitleEnabled,
                 onPickLocalSubtitle = mediaViewModel::applyLocalSubtitleToMovie,
@@ -1268,6 +1289,9 @@ private fun TelegramTvRootApp(
                 },
                 onAddToPlaylist = {
                     mediaViewModel.openPlaylistPickerForMovie(mSession.movie)
+                },
+                onPlaybackCompletedAutoDelete = { movieId, episodeId ->
+                    mediaViewModel.handleMovieOrEpisodeAutoDelete(movieId, episodeId)
                 },
                 onClose = mediaViewModel::closeMoviePlayer
             )

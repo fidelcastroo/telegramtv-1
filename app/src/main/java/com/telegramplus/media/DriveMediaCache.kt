@@ -65,4 +65,23 @@ object DriveMediaCache {
                     CacheDataSource.FLAG_BLOCK_ON_CACHE
             )
     }
+
+    fun invalidateStreamCache(
+        context: Context,
+        streamUrl: String? = null,
+        customCacheKey: String? = null
+    ) {
+        runCatching {
+            val cache = getCache(context)
+            if (!customCacheKey.isNullOrBlank()) {
+                cache.removeResource(customCacheKey)
+            }
+            if (!streamUrl.isNullOrBlank() &&
+                !streamUrl.startsWith("http://127.0.0.1") &&
+                !streamUrl.startsWith("http://localhost")
+            ) {
+                cache.removeResource(streamUrl)
+            }
+        }
+    }
 }
