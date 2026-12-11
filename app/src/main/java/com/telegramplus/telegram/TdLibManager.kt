@@ -745,6 +745,25 @@ object TdLibManager {
         }
     }
 
+    fun extractMediaDurationMs(msg: TdApi.Message?): Long {
+        if (msg == null) return 0L
+        val seconds = when (val c = msg.content) {
+            is TdApi.MessageVideo -> c.video?.duration ?: 0
+            is TdApi.MessageAudio -> c.audio?.duration ?: 0
+            is TdApi.MessageAnimation -> c.animation?.duration ?: 0
+            is TdApi.MessageVoiceNote -> c.voiceNote?.duration ?: 0
+            is TdApi.MessageVideoNote -> c.videoNote?.duration ?: 0
+            else -> 0
+        }
+        return if (seconds > 0) seconds.toLong() * 1000L else 0L
+    }
+
+    suspend fun getMessageMediaDurationMs(chatId: Long, messageId: Long): Long {
+        if (chatId == 0L || messageId == 0L) return 0L
+        val msg = runCatching { sendSuspend(TdApi.GetMessage(chatId, messageId)) }.getOrNull() ?: return 0L
+        return extractMediaDurationMs(msg)
+    }
+
     // --- Messaging, File Upload & Caption/Text Edits ---
 
     suspend fun sendTextMessageAndWait(

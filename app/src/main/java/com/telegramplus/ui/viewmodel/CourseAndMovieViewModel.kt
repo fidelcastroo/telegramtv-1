@@ -3,15 +3,25 @@ package com.telegramplus.ui.viewmodel
 import android.app.Application
 import android.graphics.Bitmap
 import android.media.MediaCodec
+import android.media.MediaDataSource
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.media.MediaMuxer
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.annotation.OptIn
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
 import com.telegramplus.TelegramTvApplication
 import com.telegramplus.cast.CastSessionState
 import com.telegramplus.cast.DiscoveredCastDevice
@@ -32,6 +42,7 @@ import com.telegramplus.data.repository.OnlineSubtitleRepository
 import com.telegramplus.data.repository.OnlineSubtitleResult
 import com.telegramplus.insights.PlaylistTargetItem
 import com.telegramplus.insights.PlaylistWithItems
+import com.telegramplus.media.Media3PlayerFactory
 import com.telegramplus.media.SubtitleConverter
 import com.telegramplus.service.CourseAudioPlaybackService
 import com.telegramplus.service.CourseAudioState
@@ -41,6 +52,7 @@ import com.telegramplus.util.DetectedMediaKind
 import com.telegramplus.util.MediaTypeDetector
 import com.telegramplus.util.MimeTypeResolver
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -62,7 +74,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 
@@ -195,6 +209,8 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
 
     private val _episodeDownloadProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
     val episodeDownloadProgress: StateFlow<Map<String, Float>> = _episodeDownloadProgress.asStateFlow()
+    private val _episodeDownloadErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val episodeDownloadErrors: StateFlow<Map<String, String>> = _episodeDownloadErrors.asStateFlow()
     private val episodeDownloadJobs = ConcurrentHashMap<String, Job>()
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -845,18 +861,21 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
 
     fun splitMovieIntoVirtualEpisodes(movieId: String, durationMs: Long, segmentMinutes: Int) {
         viewModelScope.launch {
-            var resolvedDur = durationMs
+            var resolvedDur = durationMs.coerceAtLeast(0L)
             if (resolvedDur <= 0L) {
-                val movie = container.database.movieDao().getMovieById(movieId)
-                if (movie != null) {
-                    resolvedDur = movie.durationMs.takeIf { it > 0L }
-                        ?: probeDurationMs(movie.sourceType, movie.driveFileId, movie.localUri)
-                }
+                resolvedDur = probeAndSaveMovieDuration(movieId)
+            }
+            if (resolvedDur <= 0L) {
+                _messages.emit("Süre bilgisi olmadan bölüm oluşturulamadı")
+                return@launch
             }
             val eps = container.movieRepository.generateVirtualEpisodes(movieId, resolvedDur, segmentMinutes)
             _activeMovieSession.update { sess ->
                 if (sess != null && sess.movie.id == movieId) {
-                    sess.copy(episodes = eps)
+                    sess.copy(
+                        movie = sess.movie.copy(durationMs = resolvedDur),
+                        episodes = eps
+                    )
                 } else sess
             }
             _messages.emit("${eps.size} sanal bölüm oluşturuldu (${segmentMinutes} dk)")
@@ -1015,15 +1034,27 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    private fun offlineEpisodesDir(): File = File(app.filesDir, "offline_episodes").apply {
+        if (!exists()) mkdirs()
+        val nomedia = File(this, ".nomedia")
+        if (!nomedia.exists()) runCatching { nomedia.createNewFile() }
+    }
+
     private suspend fun findCachedTrimmedEpisodeFile(episodeId: String): File? = withContext(Dispatchers.IO) {
-        val vaultKey = "vep_$episodeId"
-        val fromDb = container.offlineVaultManager.getExistingVaultForTelegramFile(vaultKey)
-            ?.localFilePath
-            ?.let(::File)
-            ?.takeIf { it.exists() && it.length() > 4_096L }
-        if (fromDb != null) return@withContext fromDb
-        val direct = File(container.offlineVaultManager.vaultDir, "$vaultKey.mp4")
-        if (direct.exists() && direct.length() > 4_096L) direct else null
+        val epDirFile = File(offlineEpisodesDir(), "ep_${episodeId}.mp4")
+        if (epDirFile.exists() && epDirFile.length() > 100_000L) return@withContext epDirFile
+
+        val keys = listOf("ep_$episodeId", "vep_$episodeId")
+        for (key in keys) {
+            val fromDb = container.offlineVaultManager.getExistingVaultForTelegramFile(key)
+                ?.localFilePath
+                ?.let(::File)
+                ?.takeIf { it.exists() && it.length() > 100_000L }
+            if (fromDb != null) return@withContext fromDb
+        }
+
+        val legacyDirect = File(container.offlineVaultManager.vaultDir, "vep_$episodeId.mp4")
+        if (legacyDirect.exists() && legacyDirect.length() > 100_000L) legacyDirect else null
     }
 
     fun saveMovieProgress(movieId: String, positionMs: Long, durationMs: Long) {
@@ -1160,13 +1191,15 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
         val epId = episode.id
         if (episodeDownloadJobs.containsKey(epId)) return
         val job = viewModelScope.launch(Dispatchers.IO) {
-            val vaultKey = "vep_$epId"
-            val vaultDir = container.offlineVaultManager.vaultDir
-            val outFile = File(vaultDir, "$vaultKey.mp4")
-            val partFile = File(vaultDir, "$vaultKey.mp4.part")
+            val vaultKey = "ep_$epId"
+            val episodesDir = offlineEpisodesDir()
+            val outFile = File(episodesDir, "$vaultKey.mp4")
+            val partFile = File(episodesDir, "$vaultKey.mp4.part")
             var extractor: MediaExtractor? = null
             var muxer: MediaMuxer? = null
+            var rangeDataSource: RangeHttpMediaDataSource? = null
             try {
+                _episodeDownloadErrors.update { it - epId }
                 _episodeDownloadProgress.update { it + (epId to 0.01f) }
                 runCatching { if (partFile.exists()) partFile.delete() }
 
@@ -1182,7 +1215,8 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
                 } else {
                     val streamUrl = resolveMovieStreamUrl(movie)
                         ?: throw IllegalStateException("Telegram akışı hazırlanamadı")
-                    extractor.setDataSource(streamUrl, emptyMap())
+                    rangeDataSource = RangeHttpMediaDataSource(streamUrl)
+                    extractor.setDataSource(rangeDataSource)
                 }
 
                 val trackCount = extractor.trackCount
@@ -1192,6 +1226,7 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
 
                 muxer = MediaMuxer(partFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
                 val trackIndexMap = HashMap<Int, Int>()
+                val lastTrackPtsMap = HashMap<Int, Long>()
                 for (i in 0 until trackCount) {
                     val format = extractor.getTrackFormat(i)
                     val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
@@ -1220,6 +1255,7 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
                 val bufferInfo = MediaCodec.BufferInfo()
                 var anchorUs = -1L
                 var lastProgressEmitMs = 0L
+                var writtenSamples = 0L
 
                 while (currentCoroutineContext().isActive) {
                     buffer.clear()
@@ -1235,11 +1271,16 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
                         if (anchorUs < 0L) {
                             anchorUs = sampleTimeUs
                         }
+                        val rawPts = (sampleTimeUs - anchorUs).coerceAtLeast(0L)
+                        val prevPts = lastTrackPtsMap[dstTrack] ?: -1L
+                        val safePts = if (rawPts > prevPts) rawPts else prevPts + 1L
+                        lastTrackPtsMap[dstTrack] = safePts
                         bufferInfo.offset = 0
                         bufferInfo.size = sampleSize
-                        bufferInfo.presentationTimeUs = (sampleTimeUs - anchorUs).coerceAtLeast(0L)
+                        bufferInfo.presentationTimeUs = safePts
                         bufferInfo.flags = extractor.sampleFlags
                         muxer.writeSampleData(dstTrack, buffer, bufferInfo)
+                        writtenSamples++
                     }
 
                     val now = System.currentTimeMillis()
@@ -1256,16 +1297,23 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
                 muxer = null
                 extractor.release()
                 extractor = null
+                runCatching { rangeDataSource?.close() }
+                rangeDataSource = null
 
-                if (!partFile.exists() || partFile.length() < 1024L) {
-                    throw IllegalStateException("Bölüm dosyası boş oluştu")
+                if (writtenSamples <= 0L || !partFile.exists() || partFile.length() <= 100_000L) {
+                    throw IllegalStateException("Bölüm akışı geçersiz veya eksik (${partFile.length()} bayt)")
                 }
                 if (outFile.exists()) outFile.delete()
                 if (!partFile.renameTo(outFile)) {
                     partFile.copyTo(outFile, overwrite = true)
                     partFile.delete()
                 }
+                if (!outFile.exists() || outFile.length() <= 100_000L) {
+                    runCatching { outFile.delete() }
+                    throw IllegalStateException("Çıktı MP4 dosyası doğrulanamadı")
+                }
 
+                _episodeDownloadProgress.update { it + (epId to 1f) }
                 container.offlineVaultManager.saveVaultRecord(
                     vaultId = vaultKey,
                     vaultFile = outFile,
@@ -1275,7 +1323,7 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
                     sourceCloud = "TELEGRAM",
                     sourceFileId = vaultKey
                 )
-                _messages.emit("${episode.episodeNumber}. bölüm çevrimdışı kasaya indirildi")
+                _messages.emit("${episode.episodeNumber}. bölüm cihazda çevrimdışı oynatma için indirildi")
             } catch (ce: CancellationException) {
                 runCatching { if (partFile.exists()) partFile.delete() }
                 runCatching { if (outFile.exists()) outFile.delete() }
@@ -1283,10 +1331,13 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
             } catch (e: Exception) {
                 runCatching { if (partFile.exists()) partFile.delete() }
                 runCatching { if (outFile.exists()) outFile.delete() }
-                _messages.emit("Bölüm indirilemedi: ${e.message ?: "Bilinmeyen hata"}")
+                val errMsg = e.message?.takeIf { it.isNotBlank() } ?: "Bilinmeyen akış hatası"
+                _episodeDownloadErrors.update { it + (epId to errMsg) }
+                _messages.emit("Bölüm indirilemedi: $errMsg")
             } finally {
                 runCatching { muxer?.release() }
                 runCatching { extractor?.release() }
+                runCatching { rangeDataSource?.close() }
                 episodeDownloadJobs.remove(epId)
                 _episodeDownloadProgress.update { it - epId }
             }
@@ -1297,12 +1348,38 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
     fun cancelVirtualEpisodeDownload(episodeId: String) {
         episodeDownloadJobs.remove(episodeId)?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
-            val vaultKey = "vep_$episodeId"
             runCatching {
-                val partFile = File(container.offlineVaultManager.vaultDir, "$vaultKey.mp4.part")
-                if (partFile.exists()) partFile.delete()
+                val epPart = File(offlineEpisodesDir(), "ep_${episodeId}.mp4.part")
+                if (epPart.exists()) epPart.delete()
+                val legacyPart = File(container.offlineVaultManager.vaultDir, "vep_${episodeId}.mp4.part")
+                if (legacyPart.exists()) legacyPart.delete()
             }
             _episodeDownloadProgress.update { it - episodeId }
+            _episodeDownloadErrors.update { it - episodeId }
+        }
+    }
+
+    fun deleteCachedVirtualEpisode(episodeId: String) {
+        episodeDownloadJobs.remove(episodeId)?.cancel()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val episodesDir = offlineEpisodesDir()
+                listOf(
+                    File(episodesDir, "ep_${episodeId}.mp4"),
+                    File(episodesDir, "ep_${episodeId}.mp4.part"),
+                    File(container.offlineVaultManager.vaultDir, "vep_${episodeId}.mp4"),
+                    File(container.offlineVaultManager.vaultDir, "vep_${episodeId}.mp4.part")
+                ).forEach { file ->
+                    if (file.exists()) file.delete()
+                }
+            }
+            // Always remove DB records unconditionally
+            container.offlineVaultManager.deleteCachedMediaBySourceIds(
+                listOf("ep_$episodeId", "vep_$episodeId")
+            )
+            _episodeDownloadProgress.update { it - episodeId }
+            _episodeDownloadErrors.update { it - episodeId }
+            _messages.emit("İndirilen bölüm cihazdan silindi")
         }
     }
 
@@ -1325,6 +1402,7 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
             val movie = container.database.movieDao().getMovieById(movieId)
             val sourceIds = buildList {
                 if (!episodeId.isNullOrBlank()) {
+                    add("ep_$episodeId")
                     add("vep_$episodeId")
                     val allEps = container.database.movieDao().getVirtualEpisodesForMovie(movieId)
                     val isFinalOrAllWatched = allEps.isNotEmpty() && allEps.all { it.isWatched || it.id == episodeId }
@@ -1526,10 +1604,12 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
     }
 
     suspend fun probeAndSaveMovieDuration(movieId: String): Long {
+        // Stage 1: Room cached durationMs > 0
         val movie = withContext(Dispatchers.IO) {
             container.database.movieDao().getMovieById(movieId)
         } ?: return 0L
         if (movie.durationMs > 0L) return movie.durationMs
+
         val probed = probeDurationMs(movie.sourceType, movie.driveFileId, movie.localUri)
         if (probed > 0L) {
             container.movieRepository.updateMovieDuration(movieId, probed)
@@ -1547,18 +1627,37 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
         fileId: String?,
         localUri: String?
     ): Long = withContext(Dispatchers.IO) {
-        var resolvedProxyUrl: String? = null
-        val retriever = MediaMetadataRetriever()
-        try {
+        // Stage 2: TDLib message metadata duration (Video/Audio/Animation/Voice)
+        if (sourceType == "TELEGRAM" && !fileId.isNullOrBlank()) {
+            val tgDur = runCatching {
+                container.tdLibManager.awaitReadyIfConfigured(6_000L)
+                val pair = container.telegramVfsRepository.getFileWithChunks(fileId)
+                val vfsFile = pair?.first
+                val chunks = pair?.second.orEmpty()
+                val chatId = vfsFile?.channelId?.takeIf { it != 0L }
+                    ?: container.settingsStore.current().telegramChannelId
+                val candidateMsgIds = listOfNotNull(
+                    vfsFile?.firstMessageId?.takeIf { it != 0L },
+                    chunks.firstOrNull()?.tdMessageId?.takeIf { it != 0L }
+                ).distinct()
+                var foundDur = 0L
+                for (msgId in candidateMsgIds) {
+                    foundDur = container.tdLibManager.getMessageMediaDurationMs(chatId, msgId)
+                    if (foundDur > 0L) break
+                }
+                foundDur
+            }.getOrDefault(0L)
+            if (tgDur > 0L) return@withContext tgDur
+        }
+
+        // Stage 3: Probe via local proxy (http://127.0.0.1) or local URI inside 10s timeout
+        withTimeoutOrNull(10_000L) {
+            var resolvedMediaUrl: String? = null
             if (sourceType == "LOCAL" && !localUri.isNullOrBlank()) {
-                retriever.setDataSource(app, Uri.parse(localUri))
-                val metaDur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-                if (metaDur > 0L) return@withContext metaDur
-            }
-            if (sourceType == "TELEGRAM" && !fileId.isNullOrBlank()) {
+                resolvedMediaUrl = localUri
+            } else if (sourceType == "TELEGRAM" && !fileId.isNullOrBlank()) {
                 val cachedVault = container.offlineVaultManager.getExistingVaultForTelegramFile(fileId)
-                val proxyUrl = if (cachedVault != null) {
+                resolvedMediaUrl = if (cachedVault != null) {
                     StreamProxyForegroundService.start(app, cachedVault.fileName)
                     container.streamProxyServer.registerVaultStreamAndBuildUrl(
                         vaultId = cachedVault.id,
@@ -1569,7 +1668,7 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
                         keyBytes = container.offlineVaultManager.getOrCreateMasterKey()
                     )
                 } else {
-                    container.tdLibManager.awaitReadyIfConfigured(8_000L)
+                    container.tdLibManager.awaitReadyIfConfigured(6_000L)
                     val tgEntry = container.telegramVfsRepository.getFileWithChunks(fileId)?.first
                     val fileName = tgEntry?.fileName ?: "video.mp4"
                     val mime = MimeTypeResolver.resolve(fileName, tgEntry?.mimeType)
@@ -1581,42 +1680,108 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
                         fileSize = tgEntry?.totalSize ?: 0L
                     )
                 }
-                resolvedProxyUrl = proxyUrl
-                retriever.setDataSource(proxyUrl, emptyMap())
-                val metaDur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-                if (metaDur > 0L) return@withContext metaDur
             }
-        } catch (_: Exception) {
-        } finally {
-            runCatching { retriever.release() }
-        }
 
-        // MediaExtractor fallback when MediaMetadataRetriever returns 0
-        val extractor = MediaExtractor()
-        try {
-            when {
-                sourceType == "LOCAL" && !localUri.isNullOrBlank() ->
-                    extractor.setDataSource(app, Uri.parse(localUri), null)
-                !resolvedProxyUrl.isNullOrBlank() ->
-                    extractor.setDataSource(resolvedProxyUrl, emptyMap())
-                else -> return@withContext 0L
+            if (resolvedMediaUrl.isNullOrBlank()) return@withTimeoutOrNull 0L
+
+            // 3a. MediaMetadataRetriever
+            val retriever = MediaMetadataRetriever()
+            val mmrDur = try {
+                if (sourceType == "LOCAL") {
+                    retriever.setDataSource(app, Uri.parse(resolvedMediaUrl))
+                } else {
+                    retriever.setDataSource(resolvedMediaUrl, emptyMap())
+                }
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            } catch (_: Exception) {
+                0L
+            } finally {
+                runCatching { retriever.release() }
             }
-            var maxDurMs = 0L
-            for (i in 0 until extractor.trackCount) {
-                val format = extractor.getTrackFormat(i)
-                if (format.containsKey(MediaFormat.KEY_DURATION)) {
-                    val durMs = format.getLong(MediaFormat.KEY_DURATION) / 1000L
-                    if (durMs > maxDurMs) maxDurMs = durMs
+            if (mmrDur > 0L) return@withTimeoutOrNull mmrDur
+
+            // 3b. MediaExtractor (using Range-backed MediaDataSource for HTTP proxy)
+            val extractor = MediaExtractor()
+            var rangeDs: RangeHttpMediaDataSource? = null
+            val extractorDur = try {
+                if (sourceType == "LOCAL") {
+                    extractor.setDataSource(app, Uri.parse(resolvedMediaUrl), null)
+                } else {
+                    rangeDs = RangeHttpMediaDataSource(resolvedMediaUrl)
+                    extractor.setDataSource(rangeDs)
+                }
+                var maxDurMs = 0L
+                for (i in 0 until extractor.trackCount) {
+                    val format = extractor.getTrackFormat(i)
+                    if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                        val durMs = format.getLong(MediaFormat.KEY_DURATION) / 1000L
+                        if (durMs > maxDurMs) maxDurMs = durMs
+                    }
+                }
+                maxDurMs.coerceAtLeast(0L)
+            } catch (_: Exception) {
+                0L
+            } finally {
+                runCatching { extractor.release() }
+                runCatching { rangeDs?.close() }
+            }
+            if (extractorDur > 0L) return@withTimeoutOrNull extractorDur
+
+            // 3c. Headless ExoPlayer container duration probe
+            probeDurationViaHeadlessExoPlayer(resolvedMediaUrl)
+        } ?: 0L
+    }
+
+    @OptIn(UnstableApi::class)
+    private suspend fun probeDurationViaHeadlessExoPlayer(mediaUrl: String): Long =
+        withTimeoutOrNull(8_000L) {
+            withContext(Dispatchers.Main) {
+                val deferred = CompletableDeferred<Long>()
+                var player: ExoPlayer? = null
+                try {
+                    val dsFactory = Media3PlayerFactory.createResilientDataSourceFactory(
+                        context = app,
+                        streamUrl = mediaUrl,
+                        bypassCache = true
+                    )
+                    val msFactory = Media3PlayerFactory.createResilientMediaSourceFactory(dsFactory)
+                    player = ExoPlayer.Builder(app)
+                        .setMediaSourceFactory(msFactory)
+                        .build()
+                    val listener = object : Player.Listener {
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            val p = player ?: return
+                            if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) {
+                                val dur = p.duration
+                                if (!deferred.isCompleted) {
+                                    deferred.complete(if (dur != C.TIME_UNSET && dur > 0L) dur else 0L)
+                                }
+                            }
+                        }
+
+                        override fun onPlayerError(error: PlaybackException) {
+                            if (!deferred.isCompleted) deferred.complete(0L)
+                        }
+                    }
+                    player.addListener(listener)
+                    player.playWhenReady = false
+                    player.volume = 0f
+                    player.setMediaItem(MediaItem.fromUri(mediaUrl))
+                    player.prepare()
+                    deferred.await()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    0L
+                } finally {
+                    runCatching {
+                        player?.stop()
+                        player?.release()
+                    }
                 }
             }
-            maxDurMs.coerceAtLeast(0L)
-        } catch (_: Exception) {
-            0L
-        } finally {
-            runCatching { extractor.release() }
-        }
-    }
+        } ?: 0L
 
     private suspend fun resolveMovieStreamUrl(movie: MovieEntity): String? {
         return when {
@@ -1646,6 +1811,111 @@ class CourseAndMovieViewModel(application: Application) : AndroidViewModel(appli
                 )
             }
             else -> movie.localUri
+        }
+    }
+
+    /**
+     * HTTP Range-backed MediaDataSource powered by Media3 DefaultHttpDataSource so
+     * MediaExtractor can accurately seek and demux time ranges over 127.0.0.1 proxy streams.
+     */
+    @OptIn(UnstableApi::class)
+    private class RangeHttpMediaDataSource(private val streamUrl: String) : MediaDataSource() {
+        private val uri = Uri.parse(streamUrl)
+        private val lock = Any()
+        private val httpDataSource: DefaultHttpDataSource = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(30_000)
+            .createDataSource()
+
+        @Volatile
+        private var cachedTotalSize: Long = -1L
+        private var currentStreamPos: Long = -1L
+        private var isStreamOpen: Boolean = false
+
+        override fun getSize(): Long {
+            val existing = cachedTotalSize
+            if (existing > 0L) return existing
+            synchronized(lock) {
+                if (cachedTotalSize > 0L) return cachedTotalSize
+                val probeSource = DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
+                    .setConnectTimeoutMs(15_000)
+                    .setReadTimeoutMs(15_000)
+                    .createDataSource()
+                try {
+                    val opened = probeSource.open(
+                        DataSpec.Builder()
+                            .setUri(uri)
+                            .setPosition(0L)
+                            .setLength(1L)
+                            .build()
+                    )
+                    val contentRange = probeSource.responseHeaders["Content-Range"]?.firstOrNull()
+                        ?: probeSource.responseHeaders["content-range"]?.firstOrNull()
+                    val parsedTotal = contentRange?.substringAfter('/', "")?.trim()?.toLongOrNull()
+                    val total = parsedTotal ?: if (opened > 0L && opened != C.LENGTH_UNSET.toLong()) opened else -1L
+                    cachedTotalSize = total
+                    return total
+                } catch (_: Exception) {
+                    return -1L
+                } finally {
+                    runCatching { probeSource.close() }
+                }
+            }
+        }
+
+        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+            if (size <= 0) return 0
+            val total = getSize()
+            if (total > 0L && position >= total) return -1
+
+            synchronized(lock) {
+                var attempts = 0
+                while (attempts < 2) {
+                    try {
+                        if (!isStreamOpen || currentStreamPos != position) {
+                            closeActiveStreamLocked()
+                            val spec = DataSpec.Builder()
+                                .setUri(uri)
+                                .setPosition(position)
+                                .setLength(C.LENGTH_UNSET.toLong())
+                                .build()
+                            httpDataSource.open(spec)
+                            isStreamOpen = true
+                            currentStreamPos = position
+                        }
+                        val read = httpDataSource.read(buffer, offset, size)
+                        if (read == C.RESULT_END_OF_INPUT) {
+                            closeActiveStreamLocked()
+                            return -1
+                        }
+                        if (read > 0) {
+                            currentStreamPos += read.toLong()
+                        }
+                        return read
+                    } catch (ioe: IOException) {
+                        closeActiveStreamLocked()
+                        attempts++
+                        if (attempts >= 2) throw ioe
+                    }
+                }
+                return -1
+            }
+        }
+
+        private fun closeActiveStreamLocked() {
+            if (isStreamOpen) {
+                runCatching { httpDataSource.close() }
+                isStreamOpen = false
+                currentStreamPos = -1L
+            }
+        }
+
+        override fun close() {
+            synchronized(lock) {
+                closeActiveStreamLocked()
+            }
         }
     }
 }

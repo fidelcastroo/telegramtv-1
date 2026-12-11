@@ -93,6 +93,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -125,6 +126,7 @@ import com.telegramplus.ui.theme.TvBlue
 import com.telegramplus.ui.theme.TvBrandBlue
 import com.telegramplus.ui.viewmodel.TelegramVideoPickerState
 import com.telegramplus.util.Formatters
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -165,9 +167,11 @@ fun MoviesScreen(
     onAddManualWatchedArchive: (title: String, durationMinutes: Int, overview: String, posterUri: String?) -> Unit,
     onRemoveFromWatchedArchive: (archiveId: String) -> Unit,
     episodeDownloadProgress: Map<String, Float> = emptyMap(),
+    episodeDownloadErrors: Map<String, String> = emptyMap(),
     onProbeMovieDuration: suspend (String) -> Long = { 0L },
     onDownloadVirtualEpisode: (MovieEntity, VirtualEpisodeEntity) -> Unit = { _, _ -> },
     onCancelVirtualEpisodeDownload: (String) -> Unit = {},
+    onDeleteCachedVirtualEpisode: (String) -> Unit = {},
     onDownloadTelegramFile: (String) -> Unit = {},
     onCancelDownloadFile: (String) -> Unit = {},
     onWatchParty: (MovieEntity) -> Unit = {},
@@ -268,9 +272,11 @@ fun MoviesScreen(
                 onUpdateEpisodeMeta = onUpdateVirtualEpisodeMeta,
                 onToggleEpisodeWatched = onMarkVirtualEpisodeWatched,
                 episodeDownloadProgress = episodeDownloadProgress,
+                episodeDownloadErrors = episodeDownloadErrors,
                 onProbeMovieDuration = onProbeMovieDuration,
                 onDownloadVirtualEpisode = onDownloadVirtualEpisode,
                 onCancelVirtualEpisodeDownload = onCancelVirtualEpisodeDownload,
+                onDeleteCachedVirtualEpisode = onDeleteCachedVirtualEpisode,
                 onArchiveWatched = { onAddToWatchedArchive(selectedMovie, catName) },
                 onDeleteMovie = {
                     onDeleteMovie(selectedMovie.id)
@@ -1024,9 +1030,11 @@ private fun MovieDetailScreen(
     onUpdateEpisodeMeta: (episodeId: String, title: String, description: String, coverUri: String?) -> Unit,
     onToggleEpisodeWatched: (episodeId: String, watched: Boolean) -> Unit,
     episodeDownloadProgress: Map<String, Float>,
+    episodeDownloadErrors: Map<String, String>,
     onProbeMovieDuration: suspend (String) -> Long,
     onDownloadVirtualEpisode: (MovieEntity, VirtualEpisodeEntity) -> Unit,
     onCancelVirtualEpisodeDownload: (String) -> Unit,
+    onDeleteCachedVirtualEpisode: (String) -> Unit,
     onArchiveWatched: () -> Unit,
     onDeleteMovie: () -> Unit,
     onDownloadTelegramFile: (String) -> Unit,
@@ -1035,11 +1043,14 @@ private fun MovieDetailScreen(
     onAddToPlaylist: () -> Unit = {}
 ) {
     val scheme = MaterialTheme.colorScheme
+    val context = LocalContext.current
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showSettingsSheetDialog by remember { mutableStateOf(false) }
     var showSplitDialog by remember { mutableStateOf(false) }
     var showCategoryAssignDialog by remember { mutableStateOf(false) }
     var editingEpisode by remember { mutableStateOf<VirtualEpisodeEntity?>(null) }
+    var deleteCachedEpisodeCandidate by remember { mutableStateOf<VirtualEpisodeEntity?>(null) }
+    var localCacheRevision by remember { mutableIntStateOf(0) }
     var editingMovie by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
@@ -1298,7 +1309,8 @@ private fun MovieDetailScreen(
                                     .clickable {
                                         if (telegramFileId != null) {
                                             when (movieVaultState.stage) {
-                                                VaultDownloadStage.NOT_CACHED -> onDownloadTelegramFile(telegramFileId)
+                                                VaultDownloadStage.NOT_CACHED,
+                                                VaultDownloadStage.FAILED -> onDownloadTelegramFile(telegramFileId)
                                                 VaultDownloadStage.DOWNLOADING -> onCancelDownloadFile(telegramFileId)
                                                 VaultDownloadStage.CACHED -> Unit
                                             }
@@ -1589,6 +1601,14 @@ private fun MovieDetailScreen(
 
                         Spacer(Modifier.width(14.dp))
 
+                        val epProg = episodeDownloadProgress[ep.id]
+                        val epErr = episodeDownloadErrors[ep.id]
+                        val isEpCached = remember(ep.id, offlineVaultItems, epProg, localCacheRevision) {
+                            val epFile = File(File(context.filesDir, "offline_episodes"), "ep_${ep.id}.mp4")
+                            (epFile.exists() && epFile.length() > 100_000L) ||
+                                offlineVaultItems.any { it.sourceFileId == "ep_${ep.id}" || it.sourceFileId == "vep_${ep.id}" }
+                        }
+
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -1604,29 +1624,46 @@ private fun MovieDetailScreen(
 
                             val rangeText = "${Formatters.formatDurationMillis(ep.startMs) ?: "00:00"} – ${Formatters.formatDurationMillis(ep.endMs) ?: "--:--"}"
                             val statusText = when {
+                                epProg != null -> {
+                                    val pct = (epProg * 100f).toInt().coerceIn(1, 99)
+                                    "$rangeText • İndiriliyor %$pct"
+                                }
                                 hasResume -> "$rangeText • ${Formatters.formatDurationMillis(ep.lastPositionMs) ?: "00:00"}"
                                 ep.isWatched -> "$rangeText • İzlendi"
                                 else -> rangeText
                             }
                             Text(
                                 text = statusText,
-                                color = if (ep.isWatched) TurboEmerald else scheme.onSurfaceVariant,
+                                color = when {
+                                    epProg != null -> TvBrandBlue
+                                    ep.isWatched -> TurboEmerald
+                                    else -> scheme.onSurfaceVariant
+                                },
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (!epErr.isNullOrBlank() && !isEpCached && epProg == null) {
+                                Text(
+                                    text = "İndirme hatası: $epErr",
+                                    color = scheme.error,
+                                    fontSize = 11.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         Spacer(Modifier.width(6.dp))
 
-                        val epVaultKey = "vep_${ep.id}"
-                        val epProg = episodeDownloadProgress[ep.id]
-                        val epVaultState = remember(epVaultKey, epProg, offlineVaultItems) {
+                        val epVaultState = remember(ep.id, isEpCached, epProg, epErr) {
                             when {
-                                offlineVaultItems.any { it.sourceFileId == epVaultKey } ->
+                                isEpCached ->
                                     TelegramVaultDownloadState(VaultDownloadStage.CACHED, 1f)
                                 epProg != null ->
-                                    TelegramVaultDownloadState(VaultDownloadStage.DOWNLOADING, epProg.coerceIn(0.02f, 0.99f))
+                                    TelegramVaultDownloadState(VaultDownloadStage.DOWNLOADING, epProg.coerceIn(0.01f, 0.99f))
+                                !epErr.isNullOrBlank() ->
+                                    TelegramVaultDownloadState(VaultDownloadStage.FAILED, 0f, epErr)
                                 else ->
                                     TelegramVaultDownloadState(VaultDownloadStage.NOT_CACHED, 0f)
                             }
@@ -1635,7 +1672,8 @@ private fun MovieDetailScreen(
                             OfflineVaultStatusButton(
                                 vaultState = epVaultState,
                                 onDownload = { onDownloadVirtualEpisode(movie, ep) },
-                                onCancel = { onCancelVirtualEpisodeDownload(ep.id) }
+                                onCancel = { onCancelVirtualEpisodeDownload(ep.id) },
+                                onDelete = { deleteCachedEpisodeCandidate = ep }
                             )
                         }
 
@@ -1832,6 +1870,37 @@ private fun MovieDetailScreen(
         )
     }
 
+    deleteCachedEpisodeCandidate?.let { epToDelete ->
+        AlertDialog(
+            onDismissRequest = { deleteCachedEpisodeCandidate = null },
+            containerColor = scheme.surfaceContainer,
+            title = { Text("İndirilen Bölümü Sil", color = scheme.onSurface) },
+            text = {
+                Text(
+                    "\"${epToDelete.episodeNumber}. Bölüm\" cihazdaki çevrimdışı önbellekten silinsin mi? İsterseniz daha sonra tekrar indirebilirsiniz.",
+                    color = scheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteCachedVirtualEpisode(epToDelete.id)
+                        localCacheRevision++
+                        deleteCachedEpisodeCandidate = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = scheme.error,
+                        contentColor = scheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_cached_episode_button")
+                ) { Text("Sil") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteCachedEpisodeCandidate = null }) { Text("İptal") }
+            }
+        )
+    }
+
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -1994,6 +2063,7 @@ private fun VirtualSplitConfigDialog(
     var detectedDurMs by remember(movieId, currentDurationMs) { mutableStateOf(currentDurationMs.coerceAtLeast(0L)) }
     var isProbing by remember(movieId) { mutableStateOf(false) }
     var probeFailed by remember(movieId) { mutableStateOf(false) }
+    var manualTotalMinutesStr by remember(movieId) { mutableStateOf("") }
     var segmentMinutesStr by remember { mutableStateOf("25") }
 
     suspend fun runProbe() {
@@ -2014,13 +2084,15 @@ private fun VirtualSplitConfigDialog(
         }
     }
 
+    val manualTotalDurMs = (manualTotalMinutesStr.toLongOrNull() ?: 0L).coerceAtLeast(0L) * 60_000L
+    val effectiveTotalDurMs = if (detectedDurMs > 0L) detectedDurMs else manualTotalDurMs
     val segMins = segmentMinutesStr.toIntOrNull()?.coerceIn(1, 600) ?: 25
-    val previewBreakdown = remember(detectedDurMs, segMins) {
-        if (detectedDurMs <= 0L) null
+    val previewBreakdown = remember(effectiveTotalDurMs, segMins) {
+        if (effectiveTotalDurMs <= 0L) null
         else {
             val stepMs = segMins.toLong() * 60_000L
-            val fullCount = (detectedDurMs / stepMs).toInt()
-            val remMs = detectedDurMs % stepMs
+            val fullCount = (effectiveTotalDurMs / stepMs).toInt()
+            val remMs = effectiveTotalDurMs % stepMs
             val remMins = ((remMs + 30_000L) / 60_000L).toInt().coerceAtLeast(if (remMs > 0L) 1 else 0)
             val totalParts = fullCount + if (remMs > 0L) 1 else 0
             when {
@@ -2041,7 +2113,7 @@ private fun VirtualSplitConfigDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Dosya fiziksel olarak kesilmeden metadata süresine göre zaman aralıklarına bölünür.",
+                    "Dosya fiziksel olarak kesilmeden süre bilgisine göre zaman aralıklarına bölünür.",
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant
                 )
@@ -2072,7 +2144,7 @@ private fun VirtualSplitConfigDialog(
                                 )
                             }
                             detectedDurMs > 0L -> {
-                                val minsTotal = (detectedDurMs / 60_000L).toInt()
+                                val minsTotal = (detectedDurMs / 60_000L).toInt().coerceAtLeast(1)
                                 val durFormatted = Formatters.formatDurationMillis(detectedDurMs) ?: "$minsTotal dk"
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
@@ -2090,16 +2162,27 @@ private fun VirtualSplitConfigDialog(
                                     }
                                 }
                             }
-                            probeFailed -> {
+                            else -> {
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
-                                        text = "Video süresi henüz okunamadı. Bağlantıyı kontrol edip tekrar deneyin.",
-                                        color = scheme.error,
+                                        text = if (probeFailed) {
+                                            "Süre otomatik okunamadı. Aşağıya toplam süreyi dakika olarak girebilir veya yeniden tarayabilirsiniz."
+                                        } else {
+                                            "Toplam süre bulunamadı. Aşağıdan dakika cinsinden girebilirsiniz."
+                                        },
+                                        color = scheme.onSurfaceVariant,
                                         fontSize = 12.sp
                                     )
+                                    if (previewBreakdown != null) {
+                                        Text(
+                                            text = "Bölüm Planı: $previewBreakdown",
+                                            color = TvBrandBlue,
+                                            fontSize = 12.sp
+                                        )
+                                    }
                                     TextButton(
                                         onClick = { scope.launch { runProbe() } },
                                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
@@ -2110,6 +2193,19 @@ private fun VirtualSplitConfigDialog(
                             }
                         }
                     }
+                }
+                if (!isProbing && detectedDurMs <= 0L) {
+                    OutlinedTextField(
+                        value = manualTotalMinutesStr,
+                        onValueChange = { manualTotalMinutesStr = it.filter(Char::isDigit) },
+                        label = { Text("Toplam Video Süresi (Dakika)") },
+                        placeholder = { Text("Örn: 120") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("virtual_split_manual_total_minutes_input")
+                    )
                 }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     itemsIndexed(listOf(20, 25, 30, 45)) { _, preset ->
@@ -2135,9 +2231,9 @@ private fun VirtualSplitConfigDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onConfirm(detectedDurMs, segMins)
+                    onConfirm(effectiveTotalDurMs, segMins)
                 },
-                enabled = !isProbing && detectedDurMs > 0L,
+                enabled = !isProbing && effectiveTotalDurMs > 0L,
                 modifier = Modifier.testTag("confirm_virtual_split_button")
             ) {
                 Text("Bölümleri Oluştur")

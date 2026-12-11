@@ -261,7 +261,7 @@ fun SettingsScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("Buluta Eşitleniyor...", color = TvBrandBlue, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     } else {
-                        Text("Buluta Eşitle", color = TvBrandBlue, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        Text("Şimdi Eşitle", color = TvBrandBlue, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
                 }
             }

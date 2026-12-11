@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -137,12 +138,14 @@ fun DownloadChoiceDialog(
 enum class VaultDownloadStage {
     NOT_CACHED,
     DOWNLOADING,
+    FAILED,
     CACHED
 }
 
 data class TelegramVaultDownloadState(
     val stage: VaultDownloadStage,
-    val progress: Float = 0f
+    val progress: Float = 0f,
+    val errorMessage: String? = null
 )
 
 fun resolveTelegramVaultDownloadState(
@@ -175,28 +178,29 @@ fun OfflineVaultStatusButton(
     vaultState: TelegramVaultDownloadState,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
+    onDelete: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
     when (vaultState.stage) {
         VaultDownloadStage.CACHED -> {
-            Box(
+            IconButton(
+                onClick = onDelete,
                 modifier = modifier
-                    .size(40.dp)
-                    .testTag("vault_status_cached"),
-                contentAlignment = Alignment.Center
+                    .size(48.dp)
+                    .testTag("vault_status_cached")
             ) {
                 Surface(
-                    color = TvBrandBlue,
+                    color = Color(0xFF10B981),
                     shape = CircleShape,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(26.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.Check,
-                            contentDescription = "Çevrimdışı Hazır",
-                            tint = Color(0xFF0A0D12),
-                            modifier = Modifier.size(15.dp)
+                            contentDescription = "İndirildi (Silmek için dokunun)",
+                            tint = Color(0xFF04130D),
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -206,7 +210,7 @@ fun OfflineVaultStatusButton(
             IconButton(
                 onClick = onCancel,
                 modifier = modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .testTag("vault_status_downloading")
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -225,18 +229,33 @@ fun OfflineVaultStatusButton(
                 }
             }
         }
+        VaultDownloadStage.FAILED -> {
+            IconButton(
+                onClick = onDownload,
+                modifier = modifier
+                    .size(48.dp)
+                    .testTag("vault_status_failed")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = "İndirme başarısız, tekrar dene",
+                    tint = scheme.error,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
         VaultDownloadStage.NOT_CACHED -> {
             IconButton(
                 onClick = onDownload,
                 modifier = modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .testTag("vault_status_download")
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Download,
-                    contentDescription = "Şifreli İndir",
+                    contentDescription = "Bölümü İndir",
                     tint = scheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }

@@ -71,6 +71,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
 @Immutable
@@ -366,6 +367,9 @@ class FirebaseCloudSyncManager(
     private var silentAttempted = false
     private val isExplicitlySignedOut = AtomicBoolean(false)
     private val isAuthInProgress = AtomicBoolean(false)
+    private val isHydratingFromCloud = AtomicBoolean(false)
+    @Volatile
+    private var lastAutoRestoredUid: String? = null
 
     private val auth: FirebaseAuth? by lazy { SafeFirebaseProvider.getAuth(context) }
     private val firestore: FirebaseFirestore? by lazy { SafeFirebaseProvider.getFirestore(context) }
@@ -436,9 +440,15 @@ class FirebaseCloudSyncManager(
         if (mapped != null) {
             isExplicitlySignedOut.set(false)
             _currentUser.value = mapped
+            val shouldRestore = lastAutoRestoredUid != mapped.uid
+            if (shouldRestore) {
+                lastAutoRestoredUid = mapped.uid
+            }
             scope.launch {
                 persistSessionLock(mapped)
-                restoreFromCloud(silent = true)
+                if (shouldRestore) {
+                    restoreFromCloud(silent = true)
+                }
             }
         } else {
             scope.launch {
@@ -565,6 +575,7 @@ class FirebaseCloudSyncManager(
                 val mapped = firebaseAuth.currentUser?.toGoogleAuthUser()
                     ?: throw IllegalStateException("Oturum açılamadı.")
                 persistSessionLock(mapped)
+                lastAutoRestoredUid = mapped.uid
                 _currentUser.value = mapped
                 runCatching { restoreFromCloud(silent = false) }
                 _syncStatus.update { it.copy(isAuthBusy = false, error = null) }
@@ -604,6 +615,7 @@ class FirebaseCloudSyncManager(
                 val mapped = firebaseAuth.currentUser?.toGoogleAuthUser()
                     ?: throw IllegalStateException("Hesap oluşturulamadı.")
                 persistSessionLock(mapped)
+                lastAutoRestoredUid = mapped.uid
                 _currentUser.value = mapped
                 runCatching { restoreFromCloud(silent = false) }
                 _syncStatus.update { it.copy(isAuthBusy = false, error = null) }
@@ -700,6 +712,7 @@ class FirebaseCloudSyncManager(
             }
 
             persistSessionLock(mapped)
+            lastAutoRestoredUid = mapped.uid
             _currentUser.value = mapped
             withContext(Dispatchers.IO) {
                 runCatching { restoreFromCloud(silent = false) }
@@ -731,6 +744,7 @@ class FirebaseCloudSyncManager(
     suspend fun signOut() {
         withContext(NonCancellable) {
             isExplicitlySignedOut.set(true)
+            lastAutoRestoredUid = null
             debounceJob?.cancel()
             settingsStore.clearAuthSessionLock()
             runCatching { auth?.signOut() }
@@ -744,11 +758,48 @@ class FirebaseCloudSyncManager(
     }
 
     fun scheduleAutoBackup() {
+        if (isHydratingFromCloud.get()) return
         if (auth?.currentUser == null || firestore == null) return
         debounceJob?.cancel()
         debounceJob = scope.launch {
             delay(1_800L)
-            backupToCloudNow(silent = true)
+            if (!isHydratingFromCloud.get()) {
+                backupToCloudNow(silent = true)
+            }
+        }
+    }
+
+    suspend fun syncNowBidirectional(): Result<Unit> = withContext(Dispatchers.IO) {
+        val db = firestore ?: return@withContext Result.failure(
+            IllegalStateException("Bulut veritabanı bu cihazda yapılandırılmamış.")
+        )
+        val uid = auth?.currentUser?.uid ?: return@withContext Result.failure(
+            IllegalStateException("Bulut eşitleme için giriş yapın.")
+        )
+        debounceJob?.cancel()
+        syncMutex.withLock {
+            _syncStatus.update { it.copy(isSyncing = true, error = null) }
+            try {
+                val timedResult = withTimeoutOrNull(12_000L) {
+                    val pullResult = restoreFromCloudInternal(db, uid, silent = true)
+                    if (pullResult.isFailure) {
+                        return@withTimeoutOrNull Result.failure(
+                            pullResult.exceptionOrNull()
+                                ?: IllegalStateException("Bulut verileri çekilemedi.")
+                        )
+                    }
+                    backupToCloudInternal(db, uid, silent = false)
+                }
+                if (timedResult == null) {
+                    val timeoutMsg = "Bulut eşitleme zaman aşımına uğradı (12 sn). Lütfen tekrar deneyin."
+                    _syncStatus.update { it.copy(isSyncing = false, error = timeoutMsg) }
+                    Result.failure(IllegalStateException(timeoutMsg))
+                } else {
+                    timedResult
+                }
+            } finally {
+                _syncStatus.update { it.copy(isSyncing = false) }
+            }
         }
     }
 
@@ -761,8 +812,30 @@ class FirebaseCloudSyncManager(
         )
         syncMutex.withLock {
             _syncStatus.update { it.copy(isSyncing = true, error = null) }
-            val statePath = "users/$uid/sync/state"
             try {
+                val timedResult = withTimeoutOrNull(12_000L) {
+                    backupToCloudInternal(db, uid, silent)
+                }
+                if (timedResult == null) {
+                    val timeoutMsg = "Bulut yedekleme zaman aşımına uğradı (12 sn). Lütfen tekrar deneyin."
+                    _syncStatus.update { it.copy(isSyncing = false, error = timeoutMsg) }
+                    Result.failure(IllegalStateException(timeoutMsg))
+                } else {
+                    timedResult
+                }
+            } finally {
+                _syncStatus.update { it.copy(isSyncing = false) }
+            }
+        }
+    }
+
+    private suspend fun backupToCloudInternal(
+        db: FirebaseFirestore,
+        uid: String,
+        silent: Boolean
+    ): Result<Unit> {
+            val statePath = "users/$uid/sync/state"
+            return try {
                 // 1. State document (profiles, playback, archive, playlists, prefs)
                 val profiles = database.profileDao().getAllProfiles().map {
                     SyncProfileDto(
@@ -1117,7 +1190,6 @@ class FirebaseCloudSyncManager(
                 _syncStatus.update { it.copy(isSyncing = false, error = msg) }
                 Result.failure(e)
             }
-        }
     }
 
     suspend fun restoreFromCloud(silent: Boolean = false): Result<Boolean> = withContext(Dispatchers.IO) {
@@ -1129,8 +1201,31 @@ class FirebaseCloudSyncManager(
         )
         syncMutex.withLock {
             _syncStatus.update { it.copy(isSyncing = true, error = null) }
-            val statePath = "users/$uid/sync/state"
             try {
+                val timedResult = withTimeoutOrNull(12_000L) {
+                    restoreFromCloudInternal(db, uid, silent)
+                }
+                if (timedResult == null) {
+                    val timeoutMsg = "Bulut verileri alınırken zaman aşımı oluştu (12 sn)."
+                    _syncStatus.update { it.copy(isSyncing = false, error = timeoutMsg) }
+                    Result.failure(IllegalStateException(timeoutMsg))
+                } else {
+                    timedResult
+                }
+            } finally {
+                _syncStatus.update { it.copy(isSyncing = false) }
+            }
+        }
+    }
+
+    private suspend fun restoreFromCloudInternal(
+        db: FirebaseFirestore,
+        uid: String,
+        silent: Boolean
+    ): Result<Boolean> {
+            val statePath = "users/$uid/sync/state"
+            isHydratingFromCloud.set(true)
+            return try {
                 val syncCol = db.collection("users").document(uid).collection("sync")
                 val stateSnap = syncCol.document("state").get().await()
                 val librarySnap = syncCol.document("library").get().await()
@@ -1140,17 +1235,8 @@ class FirebaseCloudSyncManager(
                     !librarySnap.exists() &&
                     !telegramSnap.exists()
                 ) {
-                    val hasLocalUserData = database.profileDao().getAllProfiles().isNotEmpty() ||
-                        database.courseDao().getAllCourses().isNotEmpty() ||
-                        database.movieDao().getAllMovies().isNotEmpty() ||
-                        database.movieDao().getAllWatchedArchive().isNotEmpty() ||
-                        database.telegramVfsDao().getAllFilesSnapshot().isNotEmpty() ||
-                        settingsStore.current().isTelegramConnected
-                    _syncStatus.update { it.copy(isSyncing = false, error = null) }
-                    if (hasLocalUserData) {
-                        scope.launch { backupToCloudNow(silent = true) }
-                    }
-                    return@withContext Result.success(false)
+                    _syncStatus.update { it.copy(error = null) }
+                    return Result.success(false)
                 }
 
                 // 1. Merge 'state' (newest updatedAt wins per recordKey)
@@ -1512,9 +1598,6 @@ class FirebaseCloudSyncManager(
                             } else null
                         }
                         if (catVepsToUpsert.isNotEmpty()) movieDao.upsertCatalogVirtualEpisodes(catVepsToUpsert)
-                        if (normalizedLegacyCloudTitles) {
-                            scheduleAutoBackup()
-                        }
                     }
                 }
 
@@ -1600,17 +1683,18 @@ class FirebaseCloudSyncManager(
 
                 val now = System.currentTimeMillis()
                 runCatching { settingsStore.setLastCloudSyncAtMs(now) }
-                _syncStatus.update { it.copy(isSyncing = false, lastSyncedAtMs = now, error = null) }
+                _syncStatus.update { it.copy(lastSyncedAtMs = now, error = null) }
                 if (!silent) {
                     logStore.add("SYNC", "Bulut verileri başarıyla birleştirilip eşitlendi")
                 }
                 Result.success(true)
             } catch (e: Exception) {
                 val msg = FirebaseErrorUtils.handleFirestoreError(e, OperationType.GET, statePath)
-                _syncStatus.update { it.copy(isSyncing = false, error = msg) }
+                _syncStatus.update { it.copy(error = msg) }
                 Result.failure(e)
+            } finally {
+                isHydratingFromCloud.set(false)
             }
-        }
     }
 
     private fun mapAuthExceptionToTurkish(e: Exception): String {

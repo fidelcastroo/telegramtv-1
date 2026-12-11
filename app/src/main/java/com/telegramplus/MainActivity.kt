@@ -522,6 +522,7 @@ private fun TelegramTvRootApp(
     val activeCourseSession by mediaViewModel.activeCourseSession.collectAsStateWithLifecycle()
     val activeMovieSession by mediaViewModel.activeMovieSession.collectAsStateWithLifecycle()
     val episodeDownloadProgress by mediaViewModel.episodeDownloadProgress.collectAsStateWithLifecycle()
+    val episodeDownloadErrors by mediaViewModel.episodeDownloadErrors.collectAsStateWithLifecycle()
     val appContainer = (context.applicationContext as TelegramTvApplication).container
 
     var showSetupGuide by remember { mutableStateOf(false) }
@@ -821,9 +822,11 @@ private fun TelegramTvRootApp(
                                     onAddManualWatchedArchive = mediaViewModel::addManualWatchedArchive,
                                     onRemoveFromWatchedArchive = mediaViewModel::removeFromWatchedArchive,
                                     episodeDownloadProgress = episodeDownloadProgress,
+                                    episodeDownloadErrors = episodeDownloadErrors,
                                     onProbeMovieDuration = mediaViewModel::probeAndSaveMovieDuration,
                                     onDownloadVirtualEpisode = mediaViewModel::downloadVirtualEpisode,
                                     onCancelVirtualEpisodeDownload = mediaViewModel::cancelVirtualEpisodeDownload,
+                                    onDeleteCachedVirtualEpisode = mediaViewModel::deleteCachedVirtualEpisode,
                                     onDownloadTelegramFile = viewModel::downloadTelegramFileIdToVault,
                                     onCancelDownloadFile = viewModel::cancelActiveDownloadForFile,
                                     onAddMovieToPlaylist = { m -> mediaViewModel.openPlaylistPickerForMovie(m) }

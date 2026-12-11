@@ -167,6 +167,9 @@ interface OfflineVaultDao {
 
     @Query("DELETE FROM offline_vault_items WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM offline_vault_items WHERE sourceFileId IN (:sourceFileIds)")
+    suspend fun deleteBySourceFileIds(sourceFileIds: List<String>)
 }
 
 class OfflineVaultManager(
@@ -278,9 +281,12 @@ class OfflineVaultManager(
                 val partFile = File("${entity.localFilePath}.part")
                 if (partFile.exists()) partFile.delete()
             }
-            dao.deleteById(entity.id)
             deletedNames.add(entity.fileName)
         }
+        // Unconditionally delete all Room records matching these sourceFileIds
+        dao.deleteBySourceFileIds(cleanIds)
+
+        val episodesDir = File(context.filesDir, "offline_episodes")
         cleanIds.forEach { idKey ->
             runCatching {
                 val part = File(vaultDir, "$idKey.mp4.part")
@@ -290,6 +296,13 @@ class OfflineVaultManager(
                     direct.delete()
                     if (!deletedNames.contains(direct.name)) deletedNames.add(direct.name)
                 }
+                val epFile = File(episodesDir, "$idKey.mp4")
+                if (epFile.exists()) {
+                    epFile.delete()
+                    if (!deletedNames.contains(epFile.name)) deletedNames.add(epFile.name)
+                }
+                val epPart = File(episodesDir, "$idKey.mp4.part")
+                if (epPart.exists()) epPart.delete()
             }
         }
         deletedNames

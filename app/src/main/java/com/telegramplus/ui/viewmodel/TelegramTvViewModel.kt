@@ -1979,7 +1979,7 @@ class TelegramTvViewModel(application: Application) : AndroidViewModel(applicati
 
     fun syncCloudNow() {
         viewModelScope.launch {
-            val res = container.firebaseCloudSyncManager.backupToCloudNow()
+            val res = container.firebaseCloudSyncManager.syncNowBidirectional()
             res.onSuccess {
                 _events.emit(TelegramTvUiEvent.ShowMessage("Bulut verileri eşitlendi"))
             }.onFailure { e ->

@@ -13,7 +13,7 @@ android {
     applicationId = "com.telegramplus"
     minSdk = 24
     targetSdk = 36
-    versionCode = 16 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
+    versionCode = 17 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
     versionName = "4.0.5"
 
     ndk {
